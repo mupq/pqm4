@@ -1,5 +1,6 @@
 /*
  * Copyright 2026 YoungBeom Kim, Christine van Vredendaal, Gustavo Banegas, and Seog Chung Seo
+ * Modifications Copyright 2026 MinGi Kim.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -30,10 +31,10 @@ extern "C" {
 #endif
 
 #define poly_c_to_sparse HAETAE_NAMESPACE(poly_c_to_sparse)
-unsigned poly_c_to_sparse(uint16_t *idx, int8_t *sgn, unsigned max_w, const poly *c);
+unsigned poly_c_to_sparse(uint16_t *idx, int8_t *sgn, unsigned max_w, const poly16 *c);
 
 #define polyfix_addmul_sparse_inplace_acc2 HAETAE_NAMESPACE(polyfix_addmul_sparse_inplace_acc2)
-uint64_t polyfix_addmul_sparse_inplace_acc2(polyfix *y, const poly *s,
+uint64_t polyfix_addmul_sparse_inplace_acc2(polyfix *y, const poly8 *s,
                                            const uint16_t *idx, const int8_t *sgn,
                                            unsigned w,
                                            int32_t scale,

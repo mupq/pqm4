@@ -1,5 +1,6 @@
 /*
  * Copyright 2026 YoungBeom Kim, Christine van Vredendaal, Gustavo Banegas, and Seog Chung Seo
+ * Modifications Copyright 2026 MinGi Kim.
  *
  * Derived from the HAETAE reference implementation, Copyright (c) 2026
  * Team HAETAE, MIT License (see LICENSE).
@@ -29,7 +30,7 @@
  * row count of b (mode 5; modes 2 and 3 pack the decomposed b with
  * poly_decompose_stream_pack), pack_pk_stream_remain writes the seed. */
 #define pack_pk_stream HAETAE_NAMESPACE(pack_pk_stream)
-void pack_pk_stream(uint8_t pk[CRYPTO_PUBLICKEYBYTES], poly *b, size_t count);
+void pack_pk_stream(uint8_t pk[CRYPTO_PUBLICKEYBYTES], const poly16 *b, size_t count);
 
 #define pack_pk_stream_remain HAETAE_NAMESPACE(pack_pk_stream_remain)
 void pack_pk_stream_remain(uint8_t pk[CRYPTO_PUBLICKEYBYTES], const uint8_t seed[SEEDBYTES]);

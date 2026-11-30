@@ -1,5 +1,6 @@
 /*
  * Copyright 2026 YoungBeom Kim, Christine van Vredendaal, Gustavo Banegas, and Seog Chung Seo
+ * Modifications Copyright 2026 MinGi Kim.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -35,12 +36,11 @@
 #include <stdint.h>
 #include <string.h>
 
-/* ---- per-poly helpers (also in verify.c as static) ---- */
-static void fs_poly_highbits_hint_one(poly *w, const poly *v) {
-    for (size_t j = 0; j < N; j++) {
-        decompose_hint(&w->coeffs[j], v->coeffs[j]);
-    }
-}
+#if D == 1
+#define s2_coeff poly2eta_coeff
+#else
+#define s2_coeff polyeta_coeff
+#endif
 
 #if (HAETAE_MODE == 5)
 /*
@@ -49,8 +49,8 @@ static void fs_poly_highbits_hint_one(poly *w, const poly *v) {
  * s is overwritten (NTT -> pointwise -> INTT); c_ntt must be in NTT domain.
  * The accumulation is branch-free because it depends on the secret key.
  */
-static uint64_t polyfix_addmul_ntt_inplace_acc2(polyfix *z, poly *s,
-                                                const poly *c_ntt, int32_t k,
+static uint64_t polyfix_addmul_ntt_inplace_acc2(polyfix *z, poly16 *s,
+                                                const poly16 *c_ntt, int32_t k,
                                                 uint64_t acc) {
     poly_ntt(s);
     poly_pointwise_montgomery(s, c_ntt, s);
@@ -68,6 +68,35 @@ static uint64_t polyfix_addmul_ntt_inplace_acc2(polyfix *z, poly *s,
 }
 #endif
 
+static void poly_add_cs(poly16 *z, const poly16 *c, int32_t sgn,
+                        const uint8_t *s, int32_t (*coeff)(const uint8_t *, unsigned int)) {
+#if (HAETAE_MODE == 5)
+    for (unsigned k = 0; k < N; k++) {
+        const int32_t sv = sgn * coeff(s, k);
+        for (unsigned ii = 0; ii < N; ii++) {
+            if (c->coeffs[ii] == 0)
+                continue;
+            const unsigned j = k + ii;
+            if (j < N) z->coeffs[j] += sv;
+            else       z->coeffs[j - N] -= sv;
+        }
+    }
+#else
+    uint16_t idx[TAU];
+    int8_t sgns[TAU];
+    unsigned w = poly_c_to_sparse(idx, sgns, TAU, c);
+
+    for (unsigned j = 0; j < N; j++) {
+        const int32_t sv = sgn * coeff(s, j);
+        for (unsigned t = 0; t < w; t++) {
+            const unsigned dst = j + idx[t];
+            const int32_t cs = sgns[t] * sv;
+            if (dst < N) z->coeffs[dst] += cs;
+            else         z->coeffs[dst - N] -= cs;
+        }
+    }
+#endif
+}
 
 /* ---- fs_passA: row-streaming Ay computation + challenge ---- */
 /*
@@ -78,8 +107,8 @@ static uint64_t polyfix_addmul_ntt_inplace_acc2(polyfix *z, poly *s,
  * exactly as in the reference rejection loop.
  */
 void
-fs_passA_compute_challenge(poly *c,
-                           poly *shared,
+fs_passA_compute_challenge(poly16 *c,
+                           poly16 *shared,
                            uint8_t *b_out,
                            uint16_t *accepted_start_out,
                            uint16_t *next_counter_out,
@@ -90,8 +119,8 @@ fs_passA_compute_challenge(poly *c,
 
     const uint8_t *rhoprime = pkbytes; /* seed = first SEEDBYTES of pk */
     const uint64_t norm_bound = (uint64_t)B0SQ * (uint64_t)LN * (uint64_t)LN;
-    polyfix ytmp;
-    poly *trow1 = shared;
+    poly16 ytmp;
+    poly16 *trow[2] = {c, shared};
     fp96_76 scaling;
     uint16_t nonce_start = *next_counter_out;
     uint16_t end_nonce;
@@ -114,153 +143,62 @@ fs_passA_compute_challenge(poly *c,
         xof256_init(&xof);
 
         for (unsigned rr = 0; rr < K; rr += 2) {
-        const unsigned r0 = rr;
-        const unsigned r1 = rr + 1;
-        const int have_r1 = (r1 < K);
-
-        memset(c, 0, sizeof(poly));
-        if (have_r1) memset(trow1, 0, sizeof(poly));
+        const unsigned nrows = (rr + 1 < K) ? 2 : 1;
 
         for (unsigned j = 0; j < L; j++) {
             const size_t len = (j < 2) ? (N + 1) : N;
-            hyperball_regen_single(&ytmp, seedbuf,
-                                   counter_start + (uint16_t)j, len, &scaling);
-
-            /* Extract y0 parity (only on first batch, first column). */
             /* Hyperball norm of the fixed-point y1[j] (before rounding),
              * accumulated once (rr == 0) as in SampleHyperball. */
-            if (rr == 0) {
-                for (unsigned n = 0; n < N; n++)
-                    sqnorm += (uint64_t)((int64_t)ytmp.coeffs[n] *
-                                         (int64_t)ytmp.coeffs[n]);
-            }
+            hyperball_regen_single_rounded(ytmp.coeffs, seedbuf,
+                                           counter_start + (uint16_t)j, len, &scaling,
+                                           (rr == 0) ? &sqnorm : NULL);
+
+            /* Extract y0 parity (only on first batch, first column). */
             if (rr == 0 && j == 0) {
-                for (unsigned n = 0; n < N; n++) {
-                    int32_t r = fix_round(ytmp.coeffs[n]);
-                    const uint8_t bit = (uint8_t)(r & 1);
-                    y0_parity[n >> 3] |= (uint8_t)(bit << (n & 7));
-                    ytmp.coeffs[n] = r;
-                }
-            } else {
-                polyfix_round_inplace(&ytmp);
+                for (unsigned n = 0; n < N; n++)
+                    y0_parity[n >> 3] |= (uint8_t)((ytmp.coeffs[n] & 1) << (n & 7));
             }
 
-            poly_ntt((poly *)&ytmp);
+            poly_ntt(&ytmp);
 
-            /* Accumulate into c (row r0). */
-            if (j == 0) {
-                poly col0_scratch;
+            for (unsigned r = 0; r < nrows; r++) {
+                if (j == 0) {
 #if D == 1
-                {
-                    const uint8_t *bptr = pkbytes + SEEDBYTES;
-                    polyq_unpack(&col0_scratch, bptr + r0 * POLYQ_PACKEDBYTES);
-                    poly_uniform(c, rhoprime, (K << 8) + M + r0);
-                    for (unsigned k = 0; k < N; k++) {
-                        int32_t x = c->coeffs[k] - (col0_scratch.coeffs[k] << 1);
-                        x += (int32_t)(2 * Q);
-                        if (x >= Q) x -= Q;
-                        if (x >= Q) x -= Q;
-                        x <<= 1;
-                        if (x >= Q) x -= Q;
-                        col0_scratch.coeffs[k] = x;
-                    }
-                    poly_ntt(&col0_scratch);
-                }
-                poly_pointwise_montgomery(c, &col0_scratch, (poly *)&ytmp);
+                    poly_uniform_col0(trow[r], pkbytes + SEEDBYTES + (rr + r) * POLYQ_PACKEDBYTES,
+                                      rhoprime, (K << 8) + M + rr + r);
+                    poly_ntt(trow[r]);
+                    poly_pointwise_montgomery(trow[r], trow[r], &ytmp);
 #elif D == 0
-                polyq_unpack(&col0_scratch, pkbytes + SEEDBYTES + r0 * POLYQ_PACKEDBYTES);
-                poly_pointwise_montgomery(c, &col0_scratch, (poly *)&ytmp);
+                    polyq_unpack_pointwise_montgomery(trow[r],
+                        pkbytes + SEEDBYTES + (rr + r) * POLYQ_PACKEDBYTES, &ytmp);
 #else
 #error "Not yet implemented."
 #endif
-                /* Accumulate into trow1 (row r1) using same NTT(ytmp). */
-                if (have_r1) {
-#if D == 1
-                    {
-                        const uint8_t *bptr = pkbytes + SEEDBYTES;
-                        polyq_unpack(&col0_scratch, bptr + r1 * POLYQ_PACKEDBYTES);
-                        poly_uniform(trow1, rhoprime, (K << 8) + M + r1);
-                        for (unsigned k = 0; k < N; k++) {
-                            int32_t x = trow1->coeffs[k] - (col0_scratch.coeffs[k] << 1);
-                            x += (int32_t)(2 * Q);
-                            if (x >= Q) x -= Q;
-                            if (x >= Q) x -= Q;
-                            x <<= 1;
-                            if (x >= Q) x -= Q;
-                            col0_scratch.coeffs[k] = x;
-                        }
-                        poly_ntt(&col0_scratch);
-                    }
-                    poly_pointwise_montgomery(trow1, &col0_scratch, (poly *)&ytmp);
-#elif D == 0
-                    polyq_unpack(&col0_scratch, pkbytes + SEEDBYTES + r1 * POLYQ_PACKEDBYTES);
-                    poly_pointwise_montgomery(trow1, &col0_scratch, (poly *)&ytmp);
-#endif
-                }
-            } else {
-                const uint16_t nonce_r0 = (uint16_t)((r0 << 8) + (j - 1));
-                poly_uniform_frozen_double_pointwise_montgomery_addto(
-                    c, rhoprime, nonce_r0, (poly *)&ytmp);
-                if (have_r1) {
-                    const uint16_t nonce_r1 = (uint16_t)((r1 << 8) + (j - 1));
+                } else {
                     poly_uniform_frozen_double_pointwise_montgomery_addto(
-                        trow1, rhoprime, nonce_r1, (poly *)&ytmp);
+                        trow[r], rhoprime, (uint16_t)(((rr + r) << 8) + (j - 1)), &ytmp);
                 }
             }
         }
 
-        /* ---- Process row r0: y2[r0] regen + Ay fixup ---- */
-        poly_invntt_tomont(c);
-        {
-            const size_t len = ((L + r0) < 2) ? (N + 1) : N;
-            hyperball_regen_single(&ytmp, seedbuf,
-                                   counter_start + (uint16_t)(L + r0), len, &scaling);
-            /* Hyperball norm of the fixed-point y2[r0] (before rounding). */
-            for (unsigned n = 0; n < N; n++)
-                sqnorm += (uint64_t)((int64_t)ytmp.coeffs[n] *
-                                     (int64_t)ytmp.coeffs[n]);
-            polyfix_round_inplace(&ytmp);
-            for (unsigned n = 0; n < N; n++)
-                c->coeffs[n] += 2 * ytmp.coeffs[n];
-        }
-        if (r0 == 0) {
+        /* ---- Rows r0, r1: y2 regen + Ay fixup + high bits ---- */
+        for (unsigned r = 0; r < nrows; r++) {
+            const unsigned row = rr + r;
+            poly_invntt_tomont(trow[r]);
+            /* Hyperball norm of the fixed-point y2[row] (before rounding). */
+            hyperball_regen_single_rounded(ytmp.coeffs, seedbuf,
+                                           counter_start + (uint16_t)(L + row), N, &scaling,
+                                           &sqnorm);
             for (unsigned n = 0; n < N; n++) {
-                const int32_t xq = c->coeffs[n];
-                const uint8_t bit = (uint8_t)((y0_parity[n >> 3] >> (n & 7)) & 1);
-                c->coeffs[n] = xq + (Q & -((xq ^ (int32_t)bit) & 1));
+                const int32_t xq = trow[r]->coeffs[n] + 2 * ytmp.coeffs[n];
+                const int32_t bit = (row == 0) ? ((y0_parity[n >> 3] >> (n & 7)) & 1) : 0;
+                int32_t w = freeze2q(xq + (Q & -((xq ^ bit) & 1)));
+                decompose_hint(&w, w);
+                trow[r]->coeffs[n] = (int16_t)w;
             }
-        } else {
-            poly_fromcrt0(c, c);
-        }
-        poly_freeze2q(c);
-        {
-            fs_poly_highbits_hint_one(c, c);
-            uint8_t row_buf[POLY_HIGHBITS_PACKEDBYTES];
-            poly_pack_highbits(row_buf, c);
-            xof256_absorb(&xof, row_buf, POLY_HIGHBITS_PACKEDBYTES);
-        }
-
-        /* ---- Process row r1 (if exists) ---- */
-        if (have_r1) {
-            poly_invntt_tomont(trow1);
             {
-                const size_t len = ((L + r1) < 2) ? (N + 1) : N;
-                hyperball_regen_single(&ytmp, seedbuf,
-                                       counter_start + (uint16_t)(L + r1), len, &scaling);
-                /* Hyperball norm of the fixed-point y2[r1] (before rounding). */
-                for (unsigned n = 0; n < N; n++)
-                    sqnorm += (uint64_t)((int64_t)ytmp.coeffs[n] *
-                                         (int64_t)ytmp.coeffs[n]);
-                polyfix_round_inplace(&ytmp);
-                for (unsigned n = 0; n < N; n++)
-                    trow1->coeffs[n] += 2 * ytmp.coeffs[n];
-            }
-            poly_fromcrt0(trow1, trow1);  /* r1 >= 1 always */
-            poly_freeze2q(trow1);
-            {
-                fs_poly_highbits_hint_one(trow1, trow1);
                 uint8_t row_buf[POLY_HIGHBITS_PACKEDBYTES];
-                poly_pack_highbits(row_buf, trow1);
+                poly_pack_highbits(row_buf, trow[r]);
                 xof256_absorb(&xof, row_buf, POLY_HIGHBITS_PACKEDBYTES);
             }
         }
@@ -299,8 +237,8 @@ fs_passA_compute_challenge(poly *c,
 
 /* ---- fs_passB: fully streaming rejection check ---- */
 int
-fs_passB_check_streaming(const poly *c,
-                         poly *shared,
+fs_passB_check_streaming(const poly16 *c,
+                         poly16 *shared,
                          uint8_t b,
                          const uint8_t seedbuf[CRHBYTES],
                          uint16_t counter_start,
@@ -325,7 +263,11 @@ fs_passB_check_streaming(const poly *c,
 
     /* Process each poly one at a time and discard immediately. */
     polyfix ytmp;
-    poly stmp;
+#if (HAETAE_MODE == 5)
+    poly16 stmp;
+#else
+    poly8 stmp;
+#endif
 
     /* z1[0] = y1[0] + sgn*LN*c (no secret key involved) */
     hyperball_regen_single(&ytmp, seedbuf, counter_start + 0,
@@ -344,48 +286,21 @@ fs_passB_check_streaming(const poly *c,
 
 #if (HAETAE_MODE == 5)
     /* Precompute NTT of challenge into shared buffer. */
-    poly *c_ntt = shared;
+    poly16 *c_ntt = shared;
     for (unsigned j = 0; j < N; j++) c_ntt->coeffs[j] = c->coeffs[j];
     poly_ntt(c_ntt);
 #endif
 
-    /* z1[i] for i = 1..L-1 */
-    for (unsigned i = 1; i < L; i++) {
+    /* z[i] for i = 1..L+K-1: z1[1..L-1], then z2[0..K-1] */
+    for (unsigned i = 1; i < L + K; i++) {
         const size_t len = (i < 2) ? (N + 1) : N;
         hyperball_regen_single(&ytmp, seedbuf,
                                counter_start + (uint16_t)i, len, scaling);
-        polyeta_unpack(&stmp, sk_s1_packed + (i - 1) * POLYETA_PACKEDBYTES);
-
-#if (HAETAE_MODE == 5)
-        acc2 = polyfix_addmul_ntt_inplace_acc2(
-            &ytmp, &stmp, c_ntt,
-            (int32_t)((int64_t)sgn * (int64_t)LN),
-            acc2);
-#else
-        acc2 = polyfix_addmul_sparse_inplace_acc2(
-            &ytmp, &stmp, idx, sgns, w,
-            (int32_t)((int64_t)sgn * (int64_t)LN),
-            acc2);
-#endif
-        /* accumulate ||z1[i]||^2 */
         for (unsigned j = 0; j < N; j++) {
-            acc1 += (uint64_t)((int64_t)ytmp.coeffs[j] * (int64_t)ytmp.coeffs[j]);
+            stmp.coeffs[j] = (i < L)
+                ? polyeta_coeff(sk_s1_packed + (i - 1) * POLYETA_PACKEDBYTES, j)
+                : s2_coeff(sk_s2_packed + (i - L) * POLY2ETA_PACKEDBYTES, j);
         }
-    }
-
-    /* z2[i] for i = 0..K-1 */
-    for (unsigned i = 0; i < K; i++) {
-        const size_t len = ((L + i) < 2) ? (N + 1) : N;
-        hyperball_regen_single(&ytmp, seedbuf,
-                               counter_start + (uint16_t)(L + i), len, scaling);
-
-#if D == 1
-        poly2eta_unpack(&stmp, sk_s2_packed + i * POLY2ETA_PACKEDBYTES);
-#elif D == 0
-        polyeta_unpack(&stmp, sk_s2_packed + i * POLYETA_PACKEDBYTES);
-#else
-#error "Not yet implemented."
-#endif
 
 #if (HAETAE_MODE == 5)
         acc2 = polyfix_addmul_ntt_inplace_acc2(
@@ -398,6 +313,7 @@ fs_passB_check_streaming(const poly *c,
             (int32_t)((int64_t)sgn * (int64_t)LN),
             acc2);
 #endif
+        /* accumulate ||z[i]||^2 */
         for (unsigned j = 0; j < N; j++) {
             acc1 += (uint64_t)((int64_t)ytmp.coeffs[j] * (int64_t)ytmp.coeffs[j]);
         }
@@ -425,18 +341,19 @@ fs_passB_check_streaming(const poly *c,
  * in reverse order (i=K-1..0, j=N-1..0).
  *
  *   Phase 1: Rebuild Ay_row via column-streaming (A1 sampled on the fly)
- *   Phase 2: invNTT + 2*round(y2[i]) + CRT fix + freeze
- *   Phase 3: Compute z2fix_i, derive hint[i], caddDQ2ALPHA per-coeff,
- *            feed into rANS encoder in reverse-j order
+ *   Phase 2: invNTT + 2*round(y2[i])
+ *   Phase 3: round(z2[i]) = round(y2[i]) + (-1)^b * c*s2[i] in place, derive
+ *            hint[i] coefficient by coefficient and feed the rANS encoder in
+ *            reverse-j order
  *
  * y0_parity: needed only for row 0's CRT fix.  In reverse order row 0 is
  * the last iteration.  y0_parity is computed during row 0's Phase 1 (j==0)
- * and consumed in the same row's Phase 2.
+ * and consumed in the same row's Phase 3.
  */
 static int
 fs_passC1_compute_and_encode_hint(uint8_t *h_encoded, uint16_t *h_enc_size_out,
-                                  poly *shared,
-                                  const poly *c, uint8_t b,
+                                  poly16 *shared,
+                                  const poly16 *c, uint8_t b,
                                   const uint8_t seedbuf[CRHBYTES],
                                   uint16_t counter_start,
                                   const fp96_76 *scaling,
@@ -447,31 +364,10 @@ fs_passC1_compute_and_encode_hint(uint8_t *h_encoded, uint16_t *h_enc_size_out,
 
     const uint8_t *rhoprime = pkbytes; /* seed = first SEEDBYTES of pk */
 
-#if (HAETAE_MODE == 2) || (HAETAE_MODE == 3)
-    uint16_t idx_c[TAU];
-    int8_t sgns_c[TAU];
-    unsigned wc = poly_c_to_sparse(idx_c, sgns_c, TAU, c);
-#endif
-
-    /*
-     * Scratch workspace — shared across sequential phases within each row.
-     *
-     *   wp         — polyfix ytmp (Ay rebuild + y2 regen) / poly stmp (hint phase)
-     *   scratch_u  — polyfix z2fix_i (hint phase; as_poly is not used)
-     */
-    union
-    {
-        polyfix as_fix;
-        poly as_poly;
-    } wp;
-    union
-    {
-        polyfix z2fix_i;
-        poly as_poly;
-    } scratch_u;
+    poly16 wp;
 
     /* Ay_row: single-row accumulator, reuses driver-allocated shared buffer. */
-    poly *Ay_row = shared;
+    poly16 *Ay_row = shared;
 
     /* Streaming rANS encoder — uses h_encoded as working buffer directly. */
     encode_h_stream_ctx enc_ctx;
@@ -485,64 +381,32 @@ fs_passC1_compute_and_encode_hint(uint8_t *h_encoded, uint16_t *h_enc_size_out,
     {
 
         /* --- Phase 1: Ay rebuild in Ay_row via column-streaming --- */
-        memset(Ay_row, 0, sizeof(poly));
-
         for (unsigned j = 0; j < L; j++)
         {
             const size_t len = (j < 2) ? (N + 1) : N;
-            hyperball_regen_single(&wp.as_fix, seedbuf,
-                                   counter_start + (uint16_t)j, len, scaling);
+            hyperball_regen_single_rounded(wp.coeffs, seedbuf,
+                                           counter_start + (uint16_t)j, len, scaling, NULL);
 
             /* Extract y0 parity (only on row 0, column 0). */
             if (i == 0 && j == 0)
             {
                 memset(y0_parity, 0, sizeof(y0_parity));
                 for (unsigned n = 0; n < N; n++)
-                {
-                    int32_t r = fix_round(wp.as_fix.coeffs[n]);
-                    const uint8_t bit = (uint8_t)(r & 1);
-                    y0_parity[n >> 3] |= (uint8_t)(bit << (n & 7));
-                    wp.as_poly.coeffs[n] = r;
-                }
-            }
-            else
-            {
-                polyfix_round_inplace(&wp.as_fix);
+                    y0_parity[n >> 3] |= (uint8_t)((wp.coeffs[n] & 1) << (n & 7));
             }
 
-            poly_ntt(&wp.as_poly);
+            poly_ntt(&wp);
 
             if (j == 0)
             {
 #if D == 1
-                {
-                    /* col0 = NTT(2*(a_r - 2*b_r)): in-place in Ay_row. */
-                    const uint8_t *bptr = pkbytes + SEEDBYTES;
-                    polyq_unpack(Ay_row, bptr + (unsigned)i * POLYQ_PACKEDBYTES);
-                    for (unsigned k = 0; k < N; k++)
-                    {
-                        int32_t x = (int32_t)(2 * Q) - (Ay_row->coeffs[k] << 1);
-                        if (x >= (int32_t)Q)
-                            x -= Q;
-                        if (x >= (int32_t)Q)
-                            x -= Q;
-                        Ay_row->coeffs[k] = x;
-                    }
-                    poly_uniform_add(Ay_row, rhoprime, (K << 8) + M + (unsigned)i);
-                    for (unsigned k = 0; k < N; k++)
-                    {
-                        int32_t x = Ay_row->coeffs[k] << 1;
-                        if (x >= (int32_t)Q)
-                            x -= Q;
-                        Ay_row->coeffs[k] = x;
-                    }
-                    poly_ntt(Ay_row);
-                    poly_pointwise_montgomery(Ay_row, Ay_row, &wp.as_poly);
-                }
+                poly_uniform_col0(Ay_row, pkbytes + SEEDBYTES + (unsigned)i * POLYQ_PACKEDBYTES,
+                                  rhoprime, (K << 8) + M + (unsigned)i);
+                poly_ntt(Ay_row);
+                poly_pointwise_montgomery(Ay_row, Ay_row, &wp);
 #elif D == 0
-                /* Fused unpack + pointwise: no scratch poly. */
                 polyq_unpack_pointwise_montgomery(Ay_row,
-                                                  pkbytes + SEEDBYTES + (unsigned)i * POLYQ_PACKEDBYTES, &wp.as_poly);
+                                                  pkbytes + SEEDBYTES + (unsigned)i * POLYQ_PACKEDBYTES, &wp);
 #else
 #error "Not yet implemented."
 #endif
@@ -552,113 +416,36 @@ fs_passC1_compute_and_encode_hint(uint8_t *h_encoded, uint16_t *h_enc_size_out,
                 /* Subsequent columns: fused sample + multiply, no scratch. */
                 const uint16_t nonce = (uint16_t)(((unsigned)i << 8) + (j - 1));
                 poly_uniform_frozen_double_pointwise_montgomery_addto(
-                    Ay_row, rhoprime, nonce, &wp.as_poly);
+                    Ay_row, rhoprime, nonce, &wp);
             }
         }
 
-        /* --- Phase 2: invNTT + 2*round(y2[i]) + CRT fix + freeze --- */
+        /* --- Phase 2: invNTT + 2*round(y2[i]) --- */
         poly_invntt_tomont(Ay_row);
+        hyperball_regen_single_rounded(wp.coeffs, seedbuf,
+                                       counter_start + (uint16_t)(L + (unsigned)i), N, scaling, NULL);
+        for (unsigned n = 0; n < N; n++)
+            Ay_row->coeffs[n] = barrett_reduce(Ay_row->coeffs[n] + 2 * wp.coeffs[n]);
 
+        /* --- Phase 3: round(z2[i]) in wp, derive hint[i], feed rANS encoder --- */
+        poly_add_cs(&wp, c, sgn, sk_s2_packed + (unsigned)i * POLY2ETA_PACKEDBYTES,
+                    s2_coeff);
+
+        /* hint[i][j] = HighBits(Ay) - HighBits(Ay - 2*round(z2))
+         * + inline caddDQ2ALPHA per coefficient
+         * Feed rANS encoder in reverse-j order. */
+        for (int j = (int)N - 1; j >= 0; j--)
         {
-            const size_t len = ((L + (unsigned)i) < 2) ? (N + 1) : N;
-            hyperball_regen_single(&wp.as_fix, seedbuf,
-                                   counter_start + (uint16_t)(L + (unsigned)i), len, scaling);
-            polyfix_round_inplace(&wp.as_fix);
-            for (unsigned n = 0; n < N; n++)
-            {
-                Ay_row->coeffs[n] += 2 * wp.as_poly.coeffs[n];
-            }
-        }
-
-        if (i == 0)
-        {
-            for (unsigned n = 0; n < N; n++)
-            {
-                const int32_t xq = Ay_row->coeffs[n];
-                const uint8_t bit = (uint8_t)((y0_parity[n >> 3] >> (n & 7)) & 1);
-                Ay_row->coeffs[n] = xq + (Q & -((xq ^ (int32_t)bit) & 1));
-            }
-        }
-        else
-        {
-            poly_fromcrt0(Ay_row, Ay_row);
-        }
-        poly_freeze2q(Ay_row);
-
-        /* --- Phase 3: compute z2fix_i, derive hint[i], feed rANS encoder --- */
-        {
-            const size_t len = ((L + (unsigned)i) < 2) ? (N + 1) : N;
-            hyperball_regen_single(&scratch_u.z2fix_i, seedbuf,
-                                   counter_start + (uint16_t)(L + (unsigned)i), len, scaling);
-
-#if D == 1
-            poly2eta_unpack(&wp.as_poly, sk_s2_packed + (unsigned)i * POLY2ETA_PACKEDBYTES);
-#elif D == 0
-            polyeta_unpack(&wp.as_poly, sk_s2_packed + (unsigned)i * POLYETA_PACKEDBYTES);
-#else
-#error "Not yet implemented."
-#endif
-
-            /* Fused c*s + accumulate into z2fix_i — no separate cs buffer. */
-            {
-                const int32_t scale = (int32_t)((int64_t)sgn * (int64_t)LN);
-#if (HAETAE_MODE == 5)
-                for (unsigned ii = 0; ii < N; ++ii)
-                {
-                    if (c->coeffs[ii] == 0)
-                        continue;
-                    for (unsigned j = 0; j < N; ++j)
-                    {
-                        int k = (int)j - (int)ii;
-                        if (k >= 0)
-                            scratch_u.z2fix_i.coeffs[j] += scale * wp.as_poly.coeffs[k];
-                        else
-                            scratch_u.z2fix_i.coeffs[j] -= scale * wp.as_poly.coeffs[k + N];
-                    }
-                }
-#else
-                for (unsigned t = 0; t < wc; t++)
-                {
-                    const unsigned sh = (unsigned)idx_c[t];
-                    const int32_t cs = (int32_t)sgns_c[t] * scale;
-                    for (unsigned j = 0; j < N; j++)
-                    {
-                        unsigned dst = j + sh;
-                        if (dst < N)
-                            scratch_u.z2fix_i.coeffs[dst] += cs * wp.as_poly.coeffs[j];
-                        else
-                            scratch_u.z2fix_i.coeffs[dst - N] -= cs * wp.as_poly.coeffs[j];
-                    }
-                }
-#endif
-            }
-
-            /* h[i] = HighBits(Ay) - HighBits(Ay - 2*round(z2fix_i))
-             * Reuse wp.as_poly as scratch for the subtracted vector. */
-            polyfix_round(&wp.as_poly, &scratch_u.z2fix_i);
-            for (unsigned j = 0; j < N; j++)
-            {
-                wp.as_poly.coeffs[j] = Ay_row->coeffs[j] - 2 * wp.as_poly.coeffs[j];
-            }
-            poly_freeze2q(&wp.as_poly);
-
-            /* HighBits of both vectors */
-            for (unsigned j = 0; j < N; j++)
-            {
-                decompose_hint(&wp.as_poly.coeffs[j], wp.as_poly.coeffs[j]);
-            }
-            fs_poly_highbits_hint_one(Ay_row, Ay_row);
-
-            /* hint[i][j] = HighBits(Ay) - HighBits(Ay - 2*round(z2fix))
-             * + inline caddDQ2ALPHA per coefficient
-             * Feed rANS encoder in reverse-j order. */
-            for (int j = (int)N - 1; j >= 0; j--)
-            {
-                int32_t h_val = Ay_row->coeffs[j] - wp.as_poly.coeffs[j];
-                /* Inline caddDQ2ALPHA: h_val += (h_val >> 31) & ((DQ - 2) / ALPHA_HINT) */
-                h_val += (h_val >> 31) & ((DQ - 2) / ALPHA_HINT);
-                encode_h_stream_put(&enc_ctx, h_val);
-            }
+            const int32_t xq = Ay_row->coeffs[j];
+            const int32_t bit = (i == 0) ? ((y0_parity[j >> 3] >> (j & 7)) & 1) : 0;
+            const int32_t ay = freeze2q(xq + (Q & -((xq ^ bit) & 1)));
+            int32_t hb_ay, hb_z;
+            decompose_hint(&hb_ay, ay);
+            decompose_hint(&hb_z, freeze2q(ay - 2 * wp.coeffs[j]));
+            int32_t h_val = hb_ay - hb_z;
+            /* Inline caddDQ2ALPHA: h_val += (h_val >> 31) & ((DQ - 2) / ALPHA_HINT) */
+            h_val += (h_val >> 31) & ((DQ - 2) / ALPHA_HINT);
+            encode_h_stream_put(&enc_ctx, h_val);
         }
     }
 
@@ -684,8 +471,8 @@ fs_passC1_compute_and_encode_hint(uint8_t *h_encoded, uint16_t *h_enc_size_out,
  */
 static int
 fs_passC2_z1_and_pack_nohint(uint8_t *sig,
-                             poly *shared,
-                             const poly *c,
+                             poly16 *shared,
+                             const poly16 *c,
                              uint8_t b,
                              const uint8_t seedbuf[CRHBYTES],
                              uint16_t counter_start,
@@ -694,12 +481,6 @@ fs_passC2_z1_and_pack_nohint(uint8_t *sig,
                              uint16_t *hbz1_size_out)
 {
     const int32_t sgn = 1 - 2 * (int32_t)(b & 1); /* (-1)^b, branch-free */
-
-#if (HAETAE_MODE == 2) || (HAETAE_MODE == 3)
-    uint16_t idx_c[TAU];
-    int8_t sgns_c[TAU];
-    unsigned wc = poly_c_to_sparse(idx_c, sgns_c, TAU, c);
-#endif
 
     /* Reverse-order streaming: hb_z1 array eliminated.
      * LB is packed at known offset (p + N*i), HB is fed to rANS in reverse. */
@@ -720,65 +501,32 @@ fs_passC2_z1_and_pack_nohint(uint8_t *sig,
     /* Process z1 in reverse order for streaming HB encode.
      * LB is packed at position p + N*i (order-independent). */
     {
-        poly z1tmp;
-        poly *stmp = shared;
+        poly16 *z1 = shared;
 
         for (int i = (int)L - 1; i >= 0; i--)
         {
             const size_t len = ((unsigned)i < 2) ? (N + 1) : N;
-            hyperball_regen_single((polyfix *)&z1tmp, seedbuf,
-                                   counter_start + (uint16_t)i, len, scaling);
+            hyperball_regen_single_rounded(z1->coeffs, seedbuf,
+                                           counter_start + (uint16_t)i, len, scaling, NULL);
 
             if (i == 0)
             {
                 for (unsigned j = 0; j < N; j++)
-                {
-                    z1tmp.coeffs[j] += (int32_t)((int64_t)sgn * (int64_t)LN *
-                                                 (int64_t)c->coeffs[j]);
-                }
+                    z1->coeffs[j] += sgn * c->coeffs[j];
             }
             else
             {
-                polyeta_unpack(stmp, sk_s1_packed + (i - 1) * POLYETA_PACKEDBYTES);
-
-                const int32_t scale = (int32_t)((int64_t)sgn * (int64_t)LN);
-#if (HAETAE_MODE == 5)
-                for (unsigned ii = 0; ii < N; ++ii)
-                {
-                    if (c->coeffs[ii] == 0) continue;
-                    for (unsigned j = 0; j < N; ++j)
-                    {
-                        int k = (int)j - (int)ii;
-                        if (k >= 0) z1tmp.coeffs[j] += scale * stmp->coeffs[k];
-                        else        z1tmp.coeffs[j] -= scale * stmp->coeffs[k + N];
-                    }
-                }
-#else
-                for (unsigned t = 0; t < wc; t++)
-                {
-                    const unsigned sh = (unsigned)idx_c[t];
-                    const int32_t cs_val = (int32_t)sgns_c[t] * scale;
-                    for (unsigned j = 0; j < N; j++)
-                    {
-                        unsigned dst = j + sh;
-                        if (dst < N) z1tmp.coeffs[dst] += cs_val * stmp->coeffs[j];
-                        else         z1tmp.coeffs[dst - N] -= cs_val * stmp->coeffs[j];
-                    }
-                }
-#endif
+                poly_add_cs(z1, c, sgn, sk_s1_packed + (i - 1) * POLYETA_PACKEDBYTES, polyeta_coeff);
             }
-
-            polyfix_round_inplace((polyfix *)&z1tmp);
 
             /* Decompose: LB packed to sig at correct offset, HB to streaming encoder. */
             for (int j = (int)N - 1; j >= 0; j--)
             {
                 int32_t hb, lb;
-                decompose_z1(&hb, &lb, z1tmp.coeffs[j]);
-                z1tmp.coeffs[j] = lb;
+                decompose_z1(&hb, &lb, z1->coeffs[j]);
+                p[N * i + j] = (uint8_t)lb;
                 encode_hb_z1_stream_put(&hb_ctx, (int8_t)hb);
             }
-            poly_decomposed_pack(p + N * i, &z1tmp);
         }
     }
     p += L * N;
@@ -803,8 +551,8 @@ fs_passC2_z1_and_pack_nohint(uint8_t *sig,
 /* ---- fs_passC: orchestrate phase 1 (Ay+hint) then phase 2 (z1+pack) ---- */
 int
 fs_passC_hint_and_pack(uint8_t *sig, size_t *siglen,
-                       poly *shared,
-                       const poly *c,
+                       poly16 *shared,
+                       const poly16 *c,
                        uint8_t b,
                        const uint8_t seedbuf[CRHBYTES],
                        uint16_t counter_start,
@@ -817,11 +565,11 @@ fs_passC_hint_and_pack(uint8_t *sig, size_t *siglen,
      * never live at the same time, so the compiler can reuse the space (as
      * separate frames, or as shared stack slots when it inlines both, which
      * GCC does at -O3):
-     *   - fs_passC1_compute_and_encode_hint: unions wp/scratch_u for the
-     *     row-streaming hint computation (Ay_row is the shared buffer) and
-     *     the reverse-order streaming rANS encoding of h into h_encoded.
-     *   - fs_passC2_z1_and_pack_nohint: z1 one polynomial at a time and the
-     *     streaming rANS encoder for HB(z1).
+     *   - fs_passC1_compute_and_encode_hint: wp for the row-streaming hint
+     *     computation (Ay_row is the shared buffer) and the reverse-order
+     *     streaming rANS encoding of h into h_encoded.
+     *   - fs_passC2_z1_and_pack_nohint: z1 one polynomial at a time in the
+     *     shared buffer and the streaming rANS encoder for HB(z1).
      * Only h_encoded and the two sizes stay live across both phases.
      */
     uint8_t h_encoded[BASE_ENC_H + 256];

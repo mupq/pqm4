@@ -3,6 +3,7 @@ following the HAETAE 1.2.0 specification and reference implementation.
 
 Copyright 2026 YoungBeom Kim, Christine van Vredendaal, Gustavo Banegas,
 and Seog Chung Seo.
+Modifications (16-bit storage and workspace reuse) Copyright 2026 MinGi Kim.
 
 Unless a file header states otherwise, the files in this directory are
 licensed under the Apache License, Version 2.0 (full text below).
@@ -15,8 +16,8 @@ original licence:
    - decompose.c, decompose.h, reduce.c, reduce.h, ntt.h, fixpoint.c and
      fixpoint.h are taken from it (identifiers adapted; fixpoint.h also
      avoids a left shift of a negative value in smulh48); these
-     modifications, Copyright (c) 2026 YoungBeom Kim, are under the MIT
-     License as well.
+     modifications, Copyright (c) 2026 YoungBeom Kim and (ntt.h, reduce.h)
+     MinGi Kim, are under the MIT License as well.
    - The CDT table in sample_gauss83.S and the Gaussian sampler code in
      sampler.c are taken from its sampler.c.
    - api.h, encoding.c/.h, fft.c/.h, keygen.c, ntt.c, packing.c/.h,
@@ -29,7 +30,7 @@ original licence:
 2. ntt332.S and ntt332_macros.i: Cortex-M4 NTT from pqm4, based on code by
    Markus Krausz (Dilithium), licensed under CC0 with permission of the
    authors (see the file headers); modified for HAETAE 1.2.0 by YoungBeom
-   Kim (also under CC0).
+   Kim and for 16-bit coefficients by MinGi Kim (also under CC0).
 3. rans_byte.h: byte-aligned rANS coder by Fabian Giesen, public domain;
    modified for HAETAE in the reference implementation and by YoungBeom Kim
    (also in the public domain; see the file header).
@@ -42,6 +43,7 @@ MIT License (HAETAE reference implementation)
 
 Copyright (c) 2026 Team HAETAE
 Copyright (c) 2026 YoungBeom Kim (modifications)
+Copyright (c) 2026 MinGi Kim (modifications)
 
 Permission is hereby granted, free of charge, to any person
 obtaining a copy of this software and associated documentation

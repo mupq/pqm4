@@ -5,7 +5,9 @@
  * Modifications for HAETAE 1.2.0 (2026, YoungBeom Kim; also under CC0): the
  * Dilithium tables are removed, the functions are the namespaced
  * haetae_ntt332() and haetae_invntt332_tomont() of ntt332.h, and the comments
- * are extended. */
+ * are extended.
+ * Modifications for 16-bit coefficients (2026, MinGi Kim; also under CC0):
+ * halfword loads and stores and a Barrett reduction before each store. */
 
 .syntax unified
 #include "config.h"
@@ -27,7 +29,7 @@ smlad r0,r0,r0,r0
 // ##########   NTT    ##########
 // ##############################
 
-//void haetae_ntt332(int32_t poly[N]);
+//void haetae_ntt332(int16_t poly[N]);
 .global HAETAE_NAMESPACE(ntt332)
 .type HAETAE_NAMESPACE(ntt332),%function
 .align 2
@@ -59,10 +61,13 @@ HAETAE_NAMESPACE(ntt332):
   //load constants, ptr
   ldr.w qinv, inv_ntt_asm_smull_qinv  //-qinv_signed
   ldr.w q, inv_ntt_asm_smull_q
+  movw temp_l, #1040
+  movt temp_l, #1
+  vmov s11, temp_l
 
   //stage 1 - 3
-  .equ distance, 512
-  .equ strincr, 4
+  .equ distance, 256
+  .equ strincr, 2
 
   ldr ptr_zeta, =#FORWARD_NTT_TWIDDLE_TABLE
   vldm ptr_zeta!, {s2-s8}
@@ -72,35 +77,44 @@ HAETAE_NAMESPACE(ntt332):
   vmov s9, temp_l
   1:
     .rept 2
-    ldr.w pol0, [ptr_p]
-    ldr.w pol1, [ptr_p, #1*distance/4]
-    ldr.w pol2, [ptr_p, #2*distance/4]
-    ldr.w pol3, [ptr_p, #3*distance/4]
-    ldr.w pol4, [ptr_p, #4*distance/4]
-    ldr.w pol5, [ptr_p, #5*distance/4]
-    ldr.w pol6, [ptr_p, #6*distance/4]
-    ldr.w pol7, [ptr_p, #7*distance/4]
+    ldrsh.w pol0, [ptr_p]
+    ldrsh.w pol1, [ptr_p, #1*distance/4]
+    ldrsh.w pol2, [ptr_p, #2*distance/4]
+    ldrsh.w pol3, [ptr_p, #3*distance/4]
+    ldrsh.w pol4, [ptr_p, #4*distance/4]
+    ldrsh.w pol5, [ptr_p, #5*distance/4]
+    ldrsh.w pol6, [ptr_p, #6*distance/4]
+    ldrsh.w pol7, [ptr_p, #7*distance/4]
 
     _3_layer_CT_32 pol0, pol1, pol2, pol3, pol4, pol5, pol6, pol7, s2, s3, s4, s5, s6, s7, s8, zeta, qinv, q, temp_h, temp_l
+    vmov.w zeta, s11
+    barrett_32 pol0, zeta, q, temp_h
+    barrett_32 pol1, zeta, q, temp_h
+    barrett_32 pol2, zeta, q, temp_h
+    barrett_32 pol3, zeta, q, temp_h
+    barrett_32 pol4, zeta, q, temp_h
+    barrett_32 pol5, zeta, q, temp_h
+    barrett_32 pol6, zeta, q, temp_h
+    barrett_32 pol7, zeta, q, temp_h
 
-    str.w pol1, [ptr_p, #1*distance/4]
-    str.w pol2, [ptr_p, #2*distance/4]
-    str.w pol3, [ptr_p, #3*distance/4]
-    str.w pol4, [ptr_p, #4*distance/4]
-    str.w pol5, [ptr_p, #5*distance/4]
-    str.w pol6, [ptr_p, #6*distance/4]
-    str.w pol7, [ptr_p, #7*distance/4]
-    str.w pol0, [ptr_p], #strincr
+    strh.w pol1, [ptr_p, #1*distance/4]
+    strh.w pol2, [ptr_p, #2*distance/4]
+    strh.w pol3, [ptr_p, #3*distance/4]
+    strh.w pol4, [ptr_p, #4*distance/4]
+    strh.w pol5, [ptr_p, #5*distance/4]
+    strh.w pol6, [ptr_p, #6*distance/4]
+    strh.w pol7, [ptr_p, #7*distance/4]
+    strh pol0, [ptr_p], #strincr
     .endr
     vmov temp_l, s9
     cmp.w ptr_p, temp_l
     bne 1b
 
-  sub ptr_p, #32*4
+  sub ptr_p, #32*2
 
   // stage 4 - 6
-  .equ distance, 64
-  add.w temp_l, ptr_p, #8*112+8*4*4 // 8 iterations
+  .equ distance, 32
+  add.w temp_l, ptr_p, #8*56+8*2*4 // 8 iterations
   vmov s9, temp_l
   1:
     add.w temp_l, ptr_p, #4*strincr // 4 columns (2 iterations of .rept 2)
@@ -110,54 +124,68 @@ HAETAE_NAMESPACE(ntt332):
     vmov s0, ptr_zeta
     2:
       .rept 2
-      ldr.w pol0, [ptr_p]
-      ldr.w pol1, [ptr_p, #1*distance/4]
-      ldr.w pol2, [ptr_p, #2*distance/4]
-      ldr.w pol3, [ptr_p, #3*distance/4]
-      ldr.w pol4, [ptr_p, #4*distance/4]
-      ldr.w pol5, [ptr_p, #5*distance/4]
-      ldr.w pol6, [ptr_p, #6*distance/4]
-      ldr.w pol7, [ptr_p, #7*distance/4]
+      ldrsh.w pol0, [ptr_p]
+      ldrsh.w pol1, [ptr_p, #1*distance/4]
+      ldrsh.w pol2, [ptr_p, #2*distance/4]
+      ldrsh.w pol3, [ptr_p, #3*distance/4]
+      ldrsh.w pol4, [ptr_p, #4*distance/4]
+      ldrsh.w pol5, [ptr_p, #5*distance/4]
+      ldrsh.w pol6, [ptr_p, #6*distance/4]
+      ldrsh.w pol7, [ptr_p, #7*distance/4]
 
       _3_layer_CT_32 pol0, pol1, pol2, pol3, pol4, pol5, pol6, pol7, s2, s3, s4, s5, s6, s7, s8, zeta, qinv, q, temp_h, temp_l
+      vmov.w zeta, s11
+      barrett_32 pol0, zeta, q, temp_h
+      barrett_32 pol1, zeta, q, temp_h
+      barrett_32 pol2, zeta, q, temp_h
+      barrett_32 pol3, zeta, q, temp_h
+      barrett_32 pol4, zeta, q, temp_h
+      barrett_32 pol5, zeta, q, temp_h
+      barrett_32 pol6, zeta, q, temp_h
+      barrett_32 pol7, zeta, q, temp_h
 
-      str.w pol1, [ptr_p, #1*distance/4]
-      str.w pol2, [ptr_p, #2*distance/4]
-      str.w pol3, [ptr_p, #3*distance/4]
-      str.w pol4, [ptr_p, #4*distance/4]
-      str.w pol5, [ptr_p, #5*distance/4]
-      str.w pol6, [ptr_p, #6*distance/4]
-      str.w pol7, [ptr_p, #7*distance/4]
-      str.w pol0, [ptr_p], #4
+      strh.w pol1, [ptr_p, #1*distance/4]
+      strh.w pol2, [ptr_p, #2*distance/4]
+      strh.w pol3, [ptr_p, #3*distance/4]
+      strh.w pol4, [ptr_p, #4*distance/4]
+      strh.w pol5, [ptr_p, #5*distance/4]
+      strh.w pol6, [ptr_p, #6*distance/4]
+      strh.w pol7, [ptr_p, #7*distance/4]
+      strh pol0, [ptr_p], #2
       .endr
       vmov temp_l, s10
       cmp.w ptr_p, temp_l
       bne 2b
 
-    add.w ptr_p, #112
+    add.w ptr_p, #56
     vmov temp_l, s9
     cmp.w ptr_p, temp_l
     bne 1b
 
-    sub ptr_p, #4*4*8+112*8
+    sub ptr_p, #2*4*8+56*8
     vmov ptr_zeta, s0
     //stage 7 and 8
-    add cntr, ptr_p, #1024 // 64 iterations
+    add cntr, ptr_p, #512 // 64 iterations
     1:
       ldr.w zeta1, [ptr_zeta, #4]  //z128,..., z254
       ldr.w zeta2, [ptr_zeta, #8]  //z129,..., z255
       ldr zeta0, [ptr_zeta], #12  //z64, ..., z127
-      ldr.w pol0, [ptr_p]  //1*4
-      ldr.w pol1, [ptr_p, #4]
-      ldr.w pol2, [ptr_p, #8]
-      ldr.w pol3, [ptr_p, #12]
+      ldrsh.w pol0, [ptr_p]  //1*4
+      ldrsh.w pol1, [ptr_p, #2]
+      ldrsh.w pol2, [ptr_p, #4]
+      ldrsh.w pol3, [ptr_p, #6]
 
       _2_layer_CT_32 pol0, pol1, pol2, pol3, zeta0, zeta1, zeta2, qinv, q, temp_h, temp_l
+      vmov.w zeta0, s11
+      barrett_32 pol0, zeta0, q, temp_h
+      barrett_32 pol1, zeta0, q, temp_h
+      barrett_32 pol2, zeta0, q, temp_h
+      barrett_32 pol3, zeta0, q, temp_h
 
-      str.w pol1, [ptr_p, #4]
-      str.w pol2, [ptr_p, #8]
-      str.w pol3, [ptr_p, #12]
-      str pol0, [ptr_p], #16
+      strh.w pol1, [ptr_p, #2]
+      strh.w pol2, [ptr_p, #4]
+      strh.w pol3, [ptr_p, #6]
+      strh pol0, [ptr_p], #8
 
       cmp.w cntr, ptr_p
       bne.w 1b
@@ -186,7 +214,7 @@ HAETAE_NAMESPACE(ntt332):
 // ##########  NTT^-1  ##########
 // ##############################
 
-//void haetae_invntt332_tomont(int32_t poly[N]);
+//void haetae_invntt332_tomont(int16_t poly[N]);
 .global HAETAE_NAMESPACE(invntt332_tomont)
 .type HAETAE_NAMESPACE(invntt332_tomont),%function
 .align 2
@@ -218,10 +246,13 @@ HAETAE_NAMESPACE(invntt332_tomont):
   //load constants, ptr
   ldr.w qinv, inv_ntt_asm_smull_qinv  //-qinv_signed
   ldr.w q, inv_ntt_asm_smull_q
+  movw temp_l, #1040
+  movt temp_l, #1
+  vmov s11, temp_l
 
   //stage 1 - 3
-  .equ distance, 16
-  .equ strincr, 32
+  .equ distance, 8
+  .equ strincr, 16
 
   ldr ptr_zeta, =#INVERSE_NTT_TWIDDLE_TABLE
   vldm ptr_zeta!, {s2-s8}
@@ -230,26 +261,35 @@ HAETAE_NAMESPACE(invntt332_tomont):
   add.w temp_l, ptr_p, #32*strincr // 32 iterations
   vmov s9, temp_l
   1:
-    ldr.w pol4, [ptr_p, #4*distance/4]
-    ldr.w pol1, [ptr_p, #5*distance/4]
-    ldr.w pol6, [ptr_p, #6*distance/4]
-    ldr.w pol3, [ptr_p, #7*distance/4]
+    ldrsh.w pol4, [ptr_p, #4*distance/4]
+    ldrsh.w pol1, [ptr_p, #5*distance/4]
+    ldrsh.w pol6, [ptr_p, #6*distance/4]
+    ldrsh.w pol3, [ptr_p, #7*distance/4]
     _3_layer_inv_butterfly_light_fast_first pol0, pol1, pol2, pol3, pol4, pol5, pol6, pol7, s2, s3, s4, s5, s6, s7, s8, zeta, qinv, q, temp_h, temp_l
 
-    ldr.w pol0, [ptr_p]
-    ldr.w pol1, [ptr_p, #1*distance/4]
-    ldr.w pol2, [ptr_p, #2*distance/4]
-    ldr.w pol3, [ptr_p, #3*distance/4]
+    ldrsh.w pol0, [ptr_p]
+    ldrsh.w pol1, [ptr_p, #1*distance/4]
+    ldrsh.w pol2, [ptr_p, #2*distance/4]
+    ldrsh.w pol3, [ptr_p, #3*distance/4]
     _3_layer_inv_butterfly_light_fast_second pol0, pol1, pol2, pol3, pol4, pol5, pol6, pol7, s2, s3, s4, s5, s6, s7, s8, zeta, qinv, q, temp_h, temp_l
+    vmov.w zeta, s11
+    barrett_32 pol0, zeta, q, temp_h
+    barrett_32 pol1, zeta, q, temp_h
+    barrett_32 pol2, zeta, q, temp_h
+    barrett_32 pol3, zeta, q, temp_h
+    barrett_32 pol4, zeta, q, temp_h
+    barrett_32 pol5, zeta, q, temp_h
+    barrett_32 pol6, zeta, q, temp_h
+    barrett_32 pol7, zeta, q, temp_h
 
-    str.w pol1, [ptr_p, #1*distance/4]
-    str.w pol2, [ptr_p, #2*distance/4]
-    str.w pol3, [ptr_p, #3*distance/4]
-    str.w pol4, [ptr_p, #4*distance/4]
-    str.w pol5, [ptr_p, #5*distance/4]
-    str.w pol6, [ptr_p, #6*distance/4]
-    str.w pol7, [ptr_p, #7*distance/4]
-    str.w pol0, [ptr_p], #strincr
+    strh.w pol1, [ptr_p, #1*distance/4]
+    strh.w pol2, [ptr_p, #2*distance/4]
+    strh.w pol3, [ptr_p, #3*distance/4]
+    strh.w pol4, [ptr_p, #4*distance/4]
+    strh.w pol5, [ptr_p, #5*distance/4]
+    strh.w pol6, [ptr_p, #6*distance/4]
+    strh.w pol7, [ptr_p, #7*distance/4]
+    strh pol0, [ptr_p], #strincr
     vmov temp_l, s9
     cmp.w ptr_p, temp_l
   bne.w 1b
@@ -257,12 +297,12 @@ HAETAE_NAMESPACE(invntt332_tomont):
   sub ptr_p, #32*strincr
 
   // stage 4 - 6
-  .equ distance, 128
-  .equ strincr, 256
+  .equ distance, 64
+  .equ strincr, 128
 
   // iteration 0
   movw temp_l, #4
-  add.w temp_l, ptr_p, #4*256 // 4 iterations
+  add.w temp_l, ptr_p, #4*128 // 4 iterations
   vmov s10, temp_l
 
   vmov ptr_zeta, s0
@@ -270,36 +310,45 @@ HAETAE_NAMESPACE(invntt332_tomont):
   vmov s0, ptr_zeta
 
   2:
-    ldr.w pol4, [ptr_p, #4*distance/4]
-    ldr.w pol1, [ptr_p, #5*distance/4]
-    ldr.w pol6, [ptr_p, #6*distance/4]
-    ldr.w pol3, [ptr_p, #7*distance/4]
+    ldrsh.w pol4, [ptr_p, #4*distance/4]
+    ldrsh.w pol1, [ptr_p, #5*distance/4]
+    ldrsh.w pol6, [ptr_p, #6*distance/4]
+    ldrsh.w pol3, [ptr_p, #7*distance/4]
     _3_layer_inv_butterfly_light_fast_first pol0, pol1, pol2, pol3, pol4, pol5, pol6, pol7, s2, s3, s4, s5, s6, s7, s8, zeta, qinv, q, temp_h, temp_l
 
-    ldr.w pol0, [ptr_p]
-    ldr.w pol1, [ptr_p, #1*distance/4]
-    ldr.w pol2, [ptr_p, #2*distance/4]
-    ldr.w pol3, [ptr_p, #3*distance/4]
+    ldrsh.w pol0, [ptr_p]
+    ldrsh.w pol1, [ptr_p, #1*distance/4]
+    ldrsh.w pol2, [ptr_p, #2*distance/4]
+    ldrsh.w pol3, [ptr_p, #3*distance/4]
     _3_layer_inv_butterfly_light_fast_second pol0, pol1, pol2, pol3, pol4, pol5, pol6, pol7, s2, s3, s4, s5, s6, s7, s8, zeta, qinv, q, temp_h, temp_l
+    vmov.w zeta, s11
+    barrett_32 pol0, zeta, q, temp_h
+    barrett_32 pol1, zeta, q, temp_h
+    barrett_32 pol2, zeta, q, temp_h
+    barrett_32 pol3, zeta, q, temp_h
+    barrett_32 pol4, zeta, q, temp_h
+    barrett_32 pol5, zeta, q, temp_h
+    barrett_32 pol6, zeta, q, temp_h
+    barrett_32 pol7, zeta, q, temp_h
 
-    str.w pol1, [ptr_p, #1*distance/4]
-    str.w pol2, [ptr_p, #2*distance/4]
-    str.w pol3, [ptr_p, #3*distance/4]
-    str.w pol4, [ptr_p, #4*distance/4]
-    str.w pol5, [ptr_p, #5*distance/4]
-    str.w pol6, [ptr_p, #6*distance/4]
-    str.w pol7, [ptr_p, #7*distance/4]
-    str.w pol0, [ptr_p]
+    strh.w pol1, [ptr_p, #1*distance/4]
+    strh.w pol2, [ptr_p, #2*distance/4]
+    strh.w pol3, [ptr_p, #3*distance/4]
+    strh.w pol4, [ptr_p, #4*distance/4]
+    strh.w pol5, [ptr_p, #5*distance/4]
+    strh.w pol6, [ptr_p, #6*distance/4]
+    strh.w pol7, [ptr_p, #7*distance/4]
+    strh.w pol0, [ptr_p]
     add.w ptr_p, #strincr
 
     vmov temp_l, s10
     cmp.w temp_l, ptr_p
   bne.w 2b
 
-  sub.w ptr_p, #4*256-4
+  sub.w ptr_p, #4*128-2
 
   // iteration 1-7
-  add.w temp_l, ptr_p, #7*4 // 7 iterations
+  add.w temp_l, ptr_p, #7*2 // 7 iterations
   vmov s9, temp_l
   1:
     add.w temp_l, ptr_p, #4*strincr // 4 iterations
@@ -309,41 +358,50 @@ HAETAE_NAMESPACE(invntt332_tomont):
     vldm ptr_zeta!, {s2-s8}
     vmov s0, ptr_zeta
     2:
-	    ldr.w pol0, [ptr_p]
-	    ldr.w pol1, [ptr_p, #1*distance/4]
-	    ldr.w pol2, [ptr_p, #2*distance/4]
-	    ldr.w pol3, [ptr_p, #3*distance/4]
-	    ldr.w pol4, [ptr_p, #4*distance/4]
-	    ldr.w pol5, [ptr_p, #5*distance/4]
-	    ldr.w pol6, [ptr_p, #6*distance/4]
-	    ldr.w pol7, [ptr_p, #7*distance/4]
+	    ldrsh.w pol0, [ptr_p]
+	    ldrsh.w pol1, [ptr_p, #1*distance/4]
+	    ldrsh.w pol2, [ptr_p, #2*distance/4]
+	    ldrsh.w pol3, [ptr_p, #3*distance/4]
+	    ldrsh.w pol4, [ptr_p, #4*distance/4]
+	    ldrsh.w pol5, [ptr_p, #5*distance/4]
+	    ldrsh.w pol6, [ptr_p, #6*distance/4]
+	    ldrsh.w pol7, [ptr_p, #7*distance/4]
 
 	    _3_layer_inv_CT_32 pol0, pol1, pol2, pol3, pol4, pol5, pol6, pol7, s2, s3, s4, s5, s6, s7, s8, zeta, qinv, q, temp_h, temp_l
+	    vmov.w zeta, s11
+	    barrett_32 pol0, zeta, q, temp_h
+	    barrett_32 pol1, zeta, q, temp_h
+	    barrett_32 pol2, zeta, q, temp_h
+	    barrett_32 pol3, zeta, q, temp_h
+	    barrett_32 pol4, zeta, q, temp_h
+	    barrett_32 pol5, zeta, q, temp_h
+	    barrett_32 pol6, zeta, q, temp_h
+	    barrett_32 pol7, zeta, q, temp_h
 
-	    str.w pol1, [ptr_p, #1*distance/4]
-	    str.w pol2, [ptr_p, #2*distance/4]
-	    str.w pol3, [ptr_p, #3*distance/4]
-	    str.w pol4, [ptr_p, #4*distance/4]
-	    str.w pol5, [ptr_p, #5*distance/4]
-	    str.w pol6, [ptr_p, #6*distance/4]
-	    str.w pol7, [ptr_p, #7*distance/4]
-	    str.w pol0, [ptr_p]
+	    strh.w pol1, [ptr_p, #1*distance/4]
+	    strh.w pol2, [ptr_p, #2*distance/4]
+	    strh.w pol3, [ptr_p, #3*distance/4]
+	    strh.w pol4, [ptr_p, #4*distance/4]
+	    strh.w pol5, [ptr_p, #5*distance/4]
+	    strh.w pol6, [ptr_p, #6*distance/4]
+	    strh.w pol7, [ptr_p, #7*distance/4]
+	    strh.w pol0, [ptr_p]
 	    add.w ptr_p, #strincr
 
       vmov temp_l, s10
       cmp.w ptr_p, temp_l
     bne 2b
-    sub.w ptr_p, #4*strincr-4
+    sub.w ptr_p, #4*strincr-2
 
     vmov temp_l, s9
     cmp.w temp_l, ptr_p
   bne 1b
 
-  sub ptr_p, #8*4
+  sub ptr_p, #8*2
   vmov ptr_zeta, s0
 
   //stage 7 and 8
-  .equ strincr, 4
+  .equ strincr, 2
 
   add.w cntr, ptr_p, #64*strincr // 64 iterations
   vmov s9, cntr
@@ -351,10 +409,10 @@ HAETAE_NAMESPACE(invntt332_tomont):
     ldr.w zeta1, [ptr_zeta, #4]
     ldr.w zeta2, [ptr_zeta, #8]
     ldr zeta0, [ptr_zeta], #12
-    ldr.w pol0, [ptr_p]
-    ldr.w pol1, [ptr_p, #256]
-    ldr.w pol2, [ptr_p, #512]
-    ldr.w pol3, [ptr_p, #768]
+    ldrsh.w pol0, [ptr_p]
+    ldrsh.w pol1, [ptr_p, #128]
+    ldrsh.w pol2, [ptr_p, #256]
+    ldrsh.w pol3, [ptr_p, #384]
 
     _2_layer_inv_CT_32 pol0, pol1, pol2, pol3, zeta0, zeta1, zeta2, qinv, q, temp_h, temp_l
 
@@ -367,10 +425,10 @@ HAETAE_NAMESPACE(invntt332_tomont):
     montgomery_mul_32 pol2, zeta2, qinv, q, temp_h, temp_l
     montgomery_mul_32 pol3, zeta0, qinv, q, temp_h, temp_l
 
-    str.w pol1, [ptr_p, #256]
-    str.w pol2, [ptr_p, #512]
-    str.w pol3, [ptr_p, #768]
-    str pol0, [ptr_p], #strincr
+    strh.w pol1, [ptr_p, #128]
+    strh.w pol2, [ptr_p, #256]
+    strh.w pol3, [ptr_p, #384]
+    strh pol0, [ptr_p], #strincr
 
     vmov cntr, s9
     cmp.w cntr, ptr_p
