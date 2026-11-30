@@ -1,5 +1,6 @@
 /*
  * Copyright 2026 YoungBeom Kim, Christine van Vredendaal, Gustavo Banegas, and Seog Chung Seo
+ * Modifications Copyright 2026 MinGi Kim.
  *
  * Derived from the HAETAE reference implementation, Copyright (c) 2026
  * Team HAETAE, MIT License (see LICENSE).
@@ -37,52 +38,22 @@ static inline void set_bit(uint8_t *a, size_t i, uint8_t b) {
     a[i >> 3] |= (uint8_t)((b & 1u) << (i & 7));
 }
 
-/*
- * poly_fromcrt() variant where the CRT "mod 2" component is provided
- * as packed bits (N/8 bytes).
- */
-static void poly_fromcrt_bits(poly *w, const poly *u,
-                              const uint8_t vbits[POLYC_PACKEDBYTES]) {
-    for (size_t i = 0; i < N; i++) {
-        int32_t xq = u->coeffs[i];
-        int32_t x2 = (int32_t)get_bit(vbits, i);
-        w->coeffs[i] = xq + (Q & -((xq ^ x2) & 1));
-    }
-}
-
-/* Add a packed 0/1 polynomial (bits) into a poly. */
-static void poly_add_bits(poly *a, const uint8_t bits[POLYC_PACKEDBYTES]) {
-    for (size_t i = 0; i < N; i++) {
-        a->coeffs[i] += (int32_t)get_bit(bits, i);
-    }
-}
-
-/* Per-polynomial helpers to avoid polyveck temporaries in low-SRAM paths. */
-static void poly_highbits_hint_one(poly *w, const poly *v) {
+static void poly_row_tail(poly16 *t, uint64_t *z2_sqnorm2, const uint16_t *h_row,
+                          const uint8_t *wbits) {
+    uint64_t acc = *z2_sqnorm2;
     for (size_t j = 0; j < N; j++) {
-        decompose_hint(&w->coeffs[j], v->coeffs[j]);
+        const int32_t x = t->coeffs[j];
+        const int32_t bit = wbits ? (int32_t)get_bit(wbits, j) : 0;
+        const int32_t w = freeze2q(x + (Q & -((x ^ bit) & 1)));
+        int32_t hb;
+        decompose_hint(&hb, w);
+        hb += (int32_t)h_row[j];
+        hb -= ~((hb - (DQ - 2) / ALPHA_HINT) >> 31) & ((DQ - 2) / ALPHA_HINT);
+        t->coeffs[j] = (int16_t)hb;
+        const int32_t z2 = reduce32_2q((int32_t)(ALPHA_HINT * (int64_t)hb) - w + bit) >> 1;
+        acc += (uint64_t)((int64_t)z2 * (int64_t)z2);
     }
-}
-
-static void poly_csubDQ2ALPHA_one(poly *v) {
-    for (size_t j = 0; j < N; j++) {
-        v->coeffs[j] -= ~((v->coeffs[j] - (DQ - 2) / ALPHA_HINT) >> 31) &
-                        ((DQ - 2) / ALPHA_HINT);
-    }
-}
-
-static void poly_div2_one(poly *v) {
-    for (size_t j = 0; j < N; j++) {
-        v->coeffs[j] >>= 1;
-    }
-}
-
-static uint64_t poly_sqnorm2_one(const poly *b) {
-    uint64_t ret = 0;
-    for (size_t j = 0; j < N; j++) {
-        ret += (uint64_t)b->coeffs[j] * (uint64_t)b->coeffs[j];
-    }
-    return ret;
+    *z2_sqnorm2 = acc;
 }
 
 /*************************************************
@@ -119,9 +90,8 @@ static int verify_internal(const uint8_t *sig, size_t siglen, const uint8_t *m,
         int8_t  hb_col[N];   /* used in ell loop */
         uint16_t h_row[N];   /* used after ell loop */
     } u;
-    poly trow;               /* accumulator for row r; also col0 scratch for D==1 */
-    poly trow1;              /* accumulator for row r+1 */
-    poly z;                  /* reused: z1 column / cprime / a scratch */
+    poly16 trow[2];          /* accumulators for rows r and r+1 */
+    poly16 z;                /* reused: z1 column / cprime */
 
     rans_stream_ctx hb_ctx;  /* streaming rANS for hb_z1 */
     rans_stream_ctx h_ctx;   /* streaming rANS for h */
@@ -204,11 +174,9 @@ static int verify_internal(const uint8_t *sig, size_t siglen, const uint8_t *m,
     xof256_init(&challenge_xof);  /* begin incremental transcript hash */
 
     /* 2-row batched loop: decode hb_z1 once per pair of rows,
-     * accumulate into trow (row r0) and trow1 (row r1) simultaneously. */
+     * accumulate into trow[0] (row rr) and trow[1] (row rr+1) simultaneously. */
     for (size_t rr = 0; rr < K; rr += 2) {
-        const size_t r0 = rr;
-        const size_t r1 = rr + 1;
-        const int have_r1 = (r1 < K);
+        const size_t nrows = (rr + 1 < K) ? 2 : 1;
 
         /* Re-init hb_z1 streaming ONCE for both rows. */
         if (decode_hb_z1_stream_init(&hb_ctx, hb_ptr, size_enc_hb_z1)) {
@@ -216,27 +184,11 @@ static int verify_internal(const uint8_t *sig, size_t siglen, const uint8_t *m,
         }
 
 #if D == 1
-        /* Build col0 for row r0. */
-        {
-            const uint8_t *bptr = pk + SEEDBYTES;
-            polyq_unpack(&trow, bptr + r0 * (size_t)POLYQ_PACKEDBYTES);
-            const uint16_t nonce_a = (uint16_t)((K << 8) + M + (uint16_t)r0);
-            poly_uniform(&z, rhoprime, nonce_a);
-            for (size_t j = 0; j < N; j++) {
-                trow.coeffs[j] = (z.coeffs[j] << 1) - (trow.coeffs[j] << 2);
-            }
-            poly_ntt(&trow);
-        }
-        /* Build col0 for row r1. */
-        if (have_r1) {
-            const uint8_t *bptr = pk + SEEDBYTES;
-            polyq_unpack(&trow1, bptr + r1 * (size_t)POLYQ_PACKEDBYTES);
-            const uint16_t nonce_a = (uint16_t)((K << 8) + M + (uint16_t)r1);
-            poly_uniform(&z, rhoprime, nonce_a);
-            for (size_t j = 0; j < N; j++) {
-                trow1.coeffs[j] = (z.coeffs[j] << 1) - (trow1.coeffs[j] << 2);
-            }
-            poly_ntt(&trow1);
+        /* Build col0 for the rows. */
+        for (size_t r = 0; r < nrows; r++) {
+            poly_uniform_col0(&trow[r], pk + SEEDBYTES + (rr + r) * (size_t)POLYQ_PACKEDBYTES,
+                              rhoprime, (uint16_t)((K << 8) + M + rr + r));
+            poly_ntt(&trow[r]);
         }
 #endif
 
@@ -247,104 +199,38 @@ static int verify_internal(const uint8_t *sig, size_t siglen, const uint8_t *m,
             for (size_t j = 0; j < N; j++) {
                 const int32_t hb = (int32_t)u.hb_col[j];
                 const int32_t lo = (int32_t)(int8_t)lowbits_ptr[ell * N + j];
-                z.coeffs[j] = (int32_t)((uint32_t)hb << 8) + lo;
+                z.coeffs[j] = (int16_t)((int32_t)((uint32_t)hb << 8) + lo);
             }
-
             poly_ntt(&z);
 
-            /* Accumulate into trow (row r0). */
-            if (ell == 0) {
-#if D == 0
-                polyq_unpack_pointwise_montgomery(&trow,
-                    pk + SEEDBYTES + r0 * (size_t)POLYQ_PACKEDBYTES, &z);
-#elif D == 1
-                poly_pointwise_montgomery(&trow, &trow, &z);
-#else
-#error "Not yet implemented."
-#endif
-            } else {
-                const uint16_t nonce = (uint16_t)((r0 << 8) + (uint16_t)(ell - 1));
-                poly_uniform_frozen_double_pointwise_montgomery_addto(&trow, rhoprime, nonce, &z);
-            }
-
-            /* Accumulate into trow1 (row r1) using same NTT(z). */
-            if (have_r1) {
+            for (size_t r = 0; r < nrows; r++) {
                 if (ell == 0) {
 #if D == 0
-                    polyq_unpack_pointwise_montgomery(&trow1,
-                        pk + SEEDBYTES + r1 * (size_t)POLYQ_PACKEDBYTES, &z);
+                    polyq_unpack_pointwise_montgomery(&trow[r],
+                        pk + SEEDBYTES + (rr + r) * (size_t)POLYQ_PACKEDBYTES, &z);
 #elif D == 1
-                    poly_pointwise_montgomery(&trow1, &trow1, &z);
+                    poly_pointwise_montgomery(&trow[r], &trow[r], &z);
 #else
 #error "Not yet implemented."
 #endif
                 } else {
-                    const uint16_t nonce = (uint16_t)((r1 << 8) + (uint16_t)(ell - 1));
-                    poly_uniform_frozen_double_pointwise_montgomery_addto(&trow1, rhoprime, nonce, &z);
+                    const uint16_t nonce = (uint16_t)(((rr + r) << 8) + (uint16_t)(ell - 1));
+                    poly_uniform_frozen_double_pointwise_montgomery_addto(&trow[r], rhoprime, nonce, &z);
                 }
             }
         }
 
-        /* ---- Process row r0 ---- */
-        poly_invntt_tomont(&trow);
-        if (r0 == 0) {
-            poly_fromcrt_bits(&trow, &trow, wprime_bits);
-        } else {
-            poly_fromcrt0(&trow, &trow);
-        }
-        poly_freeze2q(&trow);
-
-        if (decode_h_stream_row_u16(u.h_row, &h_ctx)) {
-            return -1;
-        }
-        poly_highbits_hint_one(&z, &trow);
-        for (size_t j = 0; j < N; j++) {
-            z.coeffs[j] += (int32_t)u.h_row[j];
-        }
-        poly_csubDQ2ALPHA_one(&z);
-        {
-            uint8_t row_buf[POLY_HIGHBITS_PACKEDBYTES];
-            poly_pack_highbits(row_buf, &z);
-            xof256_absorb(&challenge_xof, row_buf, POLY_HIGHBITS_PACKEDBYTES);
-        }
-        for (size_t j = 0; j < N; j++) {
-            trow.coeffs[j] = (int32_t)(ALPHA_HINT * (int64_t)z.coeffs[j]) - trow.coeffs[j];
-        }
-        if (r0 == 0) {
-            poly_add_bits(&trow, wprime_bits);
-        }
-        poly_reduce2q(&trow);
-        poly_div2_one(&trow);
-        z2_sqnorm2 += poly_sqnorm2_one(&trow);
-        if (sqnorm2 + z2_sqnorm2 > B2SQ) {
-            return -1;
-        }
-
-        /* ---- Process row r1 (if exists) ---- */
-        if (have_r1) {
-            poly_invntt_tomont(&trow1);
-            poly_fromcrt0(&trow1, &trow1);  /* r1 >= 1 always */
-            poly_freeze2q(&trow1);
-
+        for (size_t r = 0; r < nrows; r++) {
+            poly_invntt_tomont(&trow[r]);
             if (decode_h_stream_row_u16(u.h_row, &h_ctx)) {
                 return -1;
             }
-            poly_highbits_hint_one(&z, &trow1);
-            for (size_t j = 0; j < N; j++) {
-                z.coeffs[j] += (int32_t)u.h_row[j];
-            }
-            poly_csubDQ2ALPHA_one(&z);
+            poly_row_tail(&trow[r], &z2_sqnorm2, u.h_row, (rr + r == 0) ? wprime_bits : NULL);
             {
                 uint8_t row_buf[POLY_HIGHBITS_PACKEDBYTES];
-                poly_pack_highbits(row_buf, &z);
+                poly_pack_highbits(row_buf, &trow[r]);
                 xof256_absorb(&challenge_xof, row_buf, POLY_HIGHBITS_PACKEDBYTES);
             }
-            for (size_t j = 0; j < N; j++) {
-                trow1.coeffs[j] = (int32_t)(ALPHA_HINT * (int64_t)z.coeffs[j]) - trow1.coeffs[j];
-            }
-            poly_reduce2q(&trow1);
-            poly_div2_one(&trow1);
-            z2_sqnorm2 += poly_sqnorm2_one(&trow1);
             if (sqnorm2 + z2_sqnorm2 > B2SQ) {
                 return -1;
             }

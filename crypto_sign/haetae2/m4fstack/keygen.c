@@ -1,5 +1,6 @@
 /*
  * Copyright 2026 YoungBeom Kim, Christine van Vredendaal, Gustavo Banegas, and Seog Chung Seo
+ * Modifications Copyright 2026 MinGi Kim.
  *
  * Derived from the HAETAE reference implementation, Copyright (c) 2026
  * Team HAETAE, MIT License (see LICENSE).
@@ -53,20 +54,20 @@ static inline uint16_t nonce_e_gen(const size_t nonce_offset, const size_t row)
 
 /* A0[row][column] is sampled on the fly and multiplied into the accumulator
  * (fused sample + pointwise multiplication; A0 is never stored). */
-static void pointwise_montgomery_by_A_elem_set(poly *dest,
+static void pointwise_montgomery_by_A_elem_set(poly16 *dest,
                                                const uint8_t rho[SEEDBYTES],
                                                const size_t row,
                                                const size_t column,
-                                               const poly *src_hat)
+                                               const poly16 *src_hat)
 {
     poly_uniform_frozen_pointwise_montgomery_set(dest, rho, nonce_A_gen(row, column), src_hat);
 }
 
-static void pointwise_montgomery_by_A_elem_addto(poly *acc,
+static void pointwise_montgomery_by_A_elem_addto(poly16 *acc,
                                                  const uint8_t rho[SEEDBYTES],
                                                  const size_t row,
                                                  const size_t column,
-                                                 const poly *src_hat)
+                                                 const poly16 *src_hat)
 {
     poly_uniform_frozen_pointwise_montgomery_addto(acc, rho, nonce_A_gen(row, column), src_hat);
 }
@@ -74,9 +75,9 @@ static void pointwise_montgomery_by_A_elem_addto(poly *acc,
 
 /* Key generation for modes 2 and 3 (D = 1), streamed one polynomial at a time.
  * The FFT for the singular-value check runs in place in a union with the
- * sampling buffer, so s1 is re-sampled after its FFT (same nonce, same
- * polynomial).  A0 is generated on the fly; only b and the running sum of
- * squared FFT magnitudes are kept. */
+ * sampling buffer, so s1 is unpacked again from sk after its FFT.  A0 is
+ * generated on the fly; only b (16 bits) and the running sum of squared FFT
+ * magnitudes are kept. */
 static inline int keygen_mode23(uint8_t *pk, uint8_t *sk,
                                        const uint8_t seed[SEEDBYTES])
 {
@@ -84,10 +85,13 @@ static inline int keygen_mode23(uint8_t *pk, uint8_t *sk,
     uint16_t counter = 0;
     const uint8_t *rhoprime, *sigma, *key;
 
-    poly b;
+    poly16 b;
     union {
         complex_fp32_16 fft_input[FFT_N]; /* FFT scratch */
-        poly s;                           /* sampling */
+        struct {
+            poly s;                       /* sampling */
+            poly16 s_hat;
+        } p;
     } u;
     int32_t sum[N];
 
@@ -103,42 +107,47 @@ reject:
     {
         for (size_t column = 0; column < M; column++)
         {
-            poly_uniform_eta(&u.s, sigma, nonce_s_gen(counter, column));
+            poly_uniform_eta(&u.p.s, sigma, nonce_s_gen(counter, column));
             if (row == 0)
             {
-                pack_sk_stream_s1(sk, &u.s, column);
+                pack_sk_stream_s1(sk, &u.p.s, column);
                 fft_init_and_bitrev_inplace(u.fft_input);
                 fft(u.fft_input);
                 for (size_t j = 0; j < N; j++)
                     sum[j] += complex_fp_sqabs(u.fft_input[j]);
-                poly_uniform_eta(&u.s, sigma, nonce_s_gen(counter, column));
+                polyeta_unpack(&u.p.s_hat, sk + CRYPTO_PUBLICKEYBYTES + column * POLYETA_PACKEDBYTES);
             }
-            poly_ntt(&u.s);
+            else
+            {
+                poly_narrow(&u.p.s_hat, &u.p.s);
+            }
+            poly_ntt(&u.p.s_hat);
 
             if (column == 0)
-                pointwise_montgomery_by_A_elem_set(&b, rhoprime, row, column, &u.s);
+                pointwise_montgomery_by_A_elem_set(&b, rhoprime, row, column, &u.p.s_hat);
             else
-                pointwise_montgomery_by_A_elem_addto(&b, rhoprime, row, column, &u.s);
+                pointwise_montgomery_by_A_elem_addto(&b, rhoprime, row, column, &u.p.s_hat);
         }
 
         poly_invntt_tomont(&b);
-        poly_uniform_eta(&u.s, sigma, nonce_e_gen(counter, row));
-        poly_add(&b, &b, &u.s);
+        poly_uniform_eta(&u.p.s, sigma, nonce_e_gen(counter, row));
+        poly_narrow(&u.p.s_hat, &u.p.s);
+        poly_add(&b, &b, &u.p.s_hat);
 
         poly_uniform_add(&b, rhoprime, nonce_a(row));
-        poly_freeze(&b);
 
         poly_decompose_stream_pack(pk, &b, row);
-        poly_sub(&u.s, &u.s, &b);
+        for (size_t j = 0; j < N; j++)
+            u.p.s.coeffs[j] -= b.coeffs[j];
 
-        pack_sk_stream_s2(sk, &u.s, row);
+        pack_sk_stream_s2(sk, &u.p.s, row);
         fft_init_and_bitrev_inplace(u.fft_input);
         fft(u.fft_input);
         for (size_t j = 0; j < N; j++)
             sum[j] += complex_fp_sqabs(u.fft_input[j]);
     }
 
-    int64_t squared_singular_value = polyvecmk_sqsing_value_min(sum, &u.s);
+    int64_t squared_singular_value = polyvecmk_sqsing_value_min(sum, &u.p.s);
 
     counter += M + K;
     if (squared_singular_value > sqsing_bound)
@@ -162,11 +171,14 @@ static inline int keygen_mode5(uint8_t *pk, uint8_t *sk,
 
     union {
         complex_fp32_16 fft_input[FFT_N]; /* Pass 1 FFT scratch */
-        poly s;                           /* both passes */
+        struct {
+            poly s;                       /* both passes */
+            poly16 s_hat;
+        } p;
     } u;
     union {
         int32_t sum[N];  /* Pass 1: sv accumulator */
-        poly    b;       /* Pass 2: row accumulator */
+        poly16  b;       /* Pass 2: row accumulator */
     } scratch;
 
     generate_seed_from_one_source(seedbuf, 2 * SEEDBYTES + CRHBYTES, seed, SEEDBYTES);
@@ -179,7 +191,7 @@ reject:
     memset(scratch.sum, 0, sizeof(scratch.sum));
     for (size_t column = 0; column < M; column++)
     {
-        poly_uniform_eta(&u.s, sigma, nonce_s_gen(counter, column));
+        poly_uniform_eta(&u.p.s, sigma, nonce_s_gen(counter, column));
         fft_init_and_bitrev_inplace(u.fft_input);
         fft(u.fft_input);
         for (size_t j = 0; j < N; j++)
@@ -187,14 +199,14 @@ reject:
     }
     for (size_t row = 0; row < K; row++)
     {
-        poly_uniform_eta(&u.s, sigma, nonce_e_gen(counter, row));
+        poly_uniform_eta(&u.p.s, sigma, nonce_e_gen(counter, row));
         fft_init_and_bitrev_inplace(u.fft_input);
         fft(u.fft_input);
         for (size_t j = 0; j < N; j++)
             scratch.sum[j] += complex_fp_sqabs(u.fft_input[j]);
     }
     counter += M + K;
-    if (polyvecmk_sqsing_value_min(scratch.sum, &u.s) > sqsing_bound)
+    if (polyvecmk_sqsing_value_min(scratch.sum, &u.p.s) > sqsing_bound)
         goto reject;
 
     counter -= M + K;
@@ -202,26 +214,27 @@ reject:
     {
         for (size_t column = 0; column < M; column++)
         {
-            poly_uniform_eta(&u.s, sigma, nonce_s_gen(counter, column));
+            poly_uniform_eta(&u.p.s, sigma, nonce_s_gen(counter, column));
             if (row == 0)
-                pack_sk_stream_s1(sk, &u.s, column);
-            poly_ntt(&u.s);
+                pack_sk_stream_s1(sk, &u.p.s, column);
+            poly_narrow(&u.p.s_hat, &u.p.s);
+            poly_ntt(&u.p.s_hat);
 
             if (column == 0)
-                pointwise_montgomery_by_A_elem_set(&scratch.b, rhoprime, row, column, &u.s);
+                pointwise_montgomery_by_A_elem_set(&scratch.b, rhoprime, row, column, &u.p.s_hat);
             else
-                pointwise_montgomery_by_A_elem_addto(&scratch.b, rhoprime, row, column, &u.s);
+                pointwise_montgomery_by_A_elem_addto(&scratch.b, rhoprime, row, column, &u.p.s_hat);
         }
 
         poly_frommont(&scratch.b);
 
-        poly_uniform_eta(&u.s, sigma, nonce_e_gen(counter, row));
-        pack_sk_stream_s2(sk, &u.s, row);
-        poly_ntt(&u.s);
-        poly_add(&scratch.b, &scratch.b, &u.s);
+        poly_uniform_eta(&u.p.s, sigma, nonce_e_gen(counter, row));
+        pack_sk_stream_s2(sk, &u.p.s, row);
+        poly_narrow(&u.p.s_hat, &u.p.s);
+        poly_ntt(&u.p.s_hat);
+        poly_add(&scratch.b, &scratch.b, &u.p.s_hat);
 
         poly_double_negate(&scratch.b);
-        poly_caddq(&scratch.b);
 
         pack_pk_stream(pk, &scratch.b, row);
     }

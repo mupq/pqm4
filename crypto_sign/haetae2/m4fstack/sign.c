@@ -1,5 +1,6 @@
 /*
  * Copyright 2026 YoungBeom Kim, Christine van Vredendaal, Gustavo Banegas, and Seog Chung Seo
+ * Modifications Copyright 2026 MinGi Kim.
  *
  * Derived from the HAETAE reference implementation, Copyright (c) 2026
  * Team HAETAE, MIT License (see LICENSE).
@@ -115,12 +116,12 @@ static int sign_internal(uint8_t *sig, size_t *siglen, const uint8_t *m,
 
     /* Rejection sampling loop. */
     uint16_t counter = 0;
-    poly shared_buf;  /* shared across passA/B/C to avoid redundant poly locals */
+    poly16 shared_buf;  /* shared across passA/B/C to avoid redundant poly locals */
 
     for (;;) {
         uint16_t accepted_start = 0;
         uint8_t b = 0;
-        poly c;
+        poly16 c;
         fp96_76 scaling; /* cached: computed once in passA, reused by passB/C */
 
         fs_passA_compute_challenge(&c, &shared_buf, &b, &accepted_start, &counter,

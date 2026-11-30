@@ -1,5 +1,6 @@
 /*
  * Copyright 2026 YoungBeom Kim, Christine van Vredendaal, Gustavo Banegas, and Seog Chung Seo
+ * Modifications Copyright 2026 MinGi Kim.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -66,7 +67,7 @@ static inline int8_t c_coeff_to_pm1(int32_t v) {
  * NOTE:
  *   If c is guaranteed to have exactly TAU nonzeros, w should equal TAU.
  */
-unsigned poly_c_to_sparse(uint16_t *idx, int8_t *sgn, unsigned max_w, const poly *c) {
+unsigned poly_c_to_sparse(uint16_t *idx, int8_t *sgn, unsigned max_w, const poly16 *c) {
     unsigned w = 0;
     for (unsigned i = 0; i < N; i++) {
         int8_t s = c_coeff_to_pm1(c->coeffs[i]);
@@ -102,7 +103,7 @@ unsigned poly_c_to_sparse(uint16_t *idx, int8_t *sgn, unsigned max_w, const poly
  *   - This avoids allocating a temporary poly "tmp" on the stack.
  *   - Complexity: O(w*N). For small w (tau) this is acceptable.
  */
-uint64_t polyfix_addmul_sparse_inplace_acc2(polyfix *y, const poly *s,
+uint64_t polyfix_addmul_sparse_inplace_acc2(polyfix *y, const poly8 *s,
                                            const uint16_t *idx, const int8_t *sgn,
                                            unsigned w,
                                            int32_t scale,

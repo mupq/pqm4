@@ -1,5 +1,6 @@
 /*
  * Copyright 2026 YoungBeom Kim, Christine van Vredendaal, Gustavo Banegas, and Seog Chung Seo
+ * Modifications Copyright 2026 MinGi Kim.
  *
  * Derived from the HAETAE reference implementation, Copyright (c) 2026
  * Team HAETAE, MIT License (see LICENSE).
@@ -21,54 +22,6 @@
 #include "symmetric.h"
 #include <stdint.h>
 #include <string.h>
-
-/*************************************************
- * Name:        rej_uniform
- *
- * Description: Sample uniformly random coefficients in [0, Q-1] by
- *              performing rejection sampling on array of random bytes.
- *
- * Arguments:   - int32_t *a: pointer to output array (allocated)
- *              - unsigned int len: number of coefficients to be sampled
- *              - const uint8_t *buf: array of random bytes
- *              - unsigned int buflen: length of array of random bytes
- *
- * Returns number of sampled coefficients. Can be smaller than len if not enough
- * random bytes were given.
- **************************************************/
-unsigned int rej_uniform(int32_t *a, unsigned int len, const uint8_t *buf,
-                         unsigned int buflen) {
-    unsigned int ctr, pos;
-    uint32_t t;
-
-    ctr = pos = 0;
-    while (ctr < len && pos + 2 <= buflen) {
-        t = buf[pos++];
-        t |= (uint32_t)buf[pos++] << 8;
-
-        if (t < Q)
-            a[ctr++] = t;
-    }
-    return ctr;
-}
-unsigned int rej_uniform_add(int32_t *a, unsigned int len, const uint8_t *buf,
-                         unsigned int buflen) {
-    unsigned int ctr, pos;
-    uint32_t t;
-
-    ctr = pos = 0;
-    while (ctr < len && pos + 2 <= buflen) {
-        t = buf[pos++];
-        t |= (uint32_t)buf[pos++] << 8;
-
-        if (t < Q)
-            a[ctr++] += t;
-    }
-    return ctr;
-}
-
-
-
 
 /*************************************************
  * Name:        rej_eta

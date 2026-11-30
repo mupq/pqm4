@@ -1,5 +1,6 @@
 /*
  * Copyright 2026 YoungBeom Kim, Christine van Vredendaal, Gustavo Banegas, and Seog Chung Seo
+ * Modifications Copyright 2026 MinGi Kim.
  *
  * Derived from the HAETAE reference implementation, Copyright (c) 2026
  * Team HAETAE, MIT License (see LICENSE).
@@ -24,7 +25,7 @@
 #include <string.h>
 
 
-void pack_pk_stream(uint8_t pk[CRYPTO_PUBLICKEYBYTES], poly *b, size_t count)
+void pack_pk_stream(uint8_t pk[CRYPTO_PUBLICKEYBYTES], const poly16 *b, size_t count)
 {
     pk += SEEDBYTES;
     polyq_pack(pk + count * POLYQ_PACKEDBYTES, b);

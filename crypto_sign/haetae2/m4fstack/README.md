@@ -7,7 +7,12 @@ implementation.  It is the implementation of
 > Y. Kim, C. van Vredendaal, G. Banegas, S. C. Seo,
 > *Low-Stack HAETAE for Memory-Constrained Microcontrollers*, TCHES 2026,
 
-ported from HAETAE v3.0 to 1.2.0.
+ported from HAETAE v3.0 to 1.2.0, with the 16-bit storage and workspace
+reuse of
+
+> M. Kim, Y. Kim, D. Shin, S. C. Seo,
+> *HAETAE on a Diet: Less Stack, Less Time on Low-End Microcontrollers*,
+> Cryptology ePrint Archive, Paper 2026/2578.
 
 ## Compatibility
 
@@ -32,15 +37,15 @@ signing with 32 bytes from `randombytes`), and the deterministic
 
 ## Memory
 
-pqm4 stack benchmark on `mps2-an386` (arm-none-eabi-gcc 13.2, `-O3`), in
+pqm4 stack benchmark on `mps2-an386` (arm-none-eabi-gcc 15.3, `-O3`), in
 bytes; buffers passed by the caller (keys, signature, message) are not
 included.
 
 | scheme  | KeyGen | Sign  | Verify | `.text` |
 |---------|-------:|------:|-------:|--------:|
-| haetae2 |  4,832 | 5,876 |  4,840 |  33,180 |
-| haetae3 |  4,832 | 6,060 |  4,864 |  33,944 |
-| haetae5 |  3,800 | 6,044 |  4,856 |  33,268 |
+| haetae2 |  4,344 | 3,740 |  3,296 |  32,232 |
+| haetae3 |  4,344 | 3,804 |  3,328 |  32,540 |
+| haetae5 |  3,808 | 3,804 |  3,328 |  32,084 |
 
 `.data` and `.bss` are empty.
 
@@ -48,6 +53,8 @@ included.
 
 - **KeyGen** samples `s1`, `s2` and the matrix one polynomial at a time and
   computes the singular-value test from a running sum of FFT magnitudes.
+  After its FFT, `s1` is unpacked from the secret key instead of being
+  sampled again.
 - **Sign** never stores the masking vector `y`.  A two-pass hyperball
   sampler first computes the scaling factor and then regenerates each
   polynomial of `y` from its seed when it is needed: Pass A computes the
@@ -58,16 +65,30 @@ included.
   buffers that are then copied into the signature.
 - **Verify** decodes the signature as a stream and processes the matrix row
   by row.
+- **16-bit storage.** The polynomials mod `q` (matrix rows, NTT inputs and
+  outputs) are stored as centered `int16_t` (`poly16`) instead of
+  `int32_t`, with a Barrett reduction after each addition
+  (`barrett_reduce`).  The values mod `2q` needed for the high bits and the
+  hint are reconstructed coefficient by coefficient from the value mod `q`
+  and a parity bit.  `round(y)` and `round(z)` are `int16_t`, and the
+  secrets in the rejection test are `int8_t` in modes 2 and 3.
+- **Workspace reuse.** The signing driver keeps two 16-bit polynomials
+  (1 KB): the two rows of Pass A, then the challenge and the scratch of
+  Passes B and C.  Pass C computes `round(z) = round(y) + (-1)^b c*s` in
+  place in a 16-bit buffer, reading `s` from the packed secret key, so `y`
+  is regenerated once less and no fixed-point `z` is stored.
 - The SampleGauss83 CDT lookup (83-bit table with 166 entries) is a
   straight-line assembly routine (`sample_gauss83.S`), and the NTT is the
   Cortex-M4 assembly of the pqm4 HAETAE `m4f` implementation
-  (`ntt332.S`).
+  (`ntt332.S`) on 16-bit coefficients: halfword loads and stores and a
+  Barrett reduction (`barrett_32`) before each store.
 
 ## Side channels
 
 The CDT lookup (`sample_gauss83.S`), the accumulators of the rejection
-tests and the sign `(-1)^b` are branch-free and have no secret-dependent
-memory accesses.  As in the reference implementation, the rejection loops
+tests, the sign `(-1)^b`, the 16-bit reductions and the unpacking of the
+secret coefficients are branch-free and have no secret-dependent memory
+accesses.  As in the reference implementation, the rejection loops
 (KeyGen, hyperball, Gaussian and signature rejection) are not
 constant-time.  Unlike the reference, which multiplies `c*s` with the NTT,
 modes 2 and 3 use a sparse multiplication that branches on the positions

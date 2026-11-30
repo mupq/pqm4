@@ -1,5 +1,6 @@
 /*
  * Copyright 2026 YoungBeom Kim, Christine van Vredendaal, Gustavo Banegas, and Seog Chung Seo
+ * Modifications Copyright 2026 MinGi Kim.
  *
  * Based on ntt332.h of the earlier pqm4 HAETAE m4f implementation (pqm4
  * commit 564ac86, replaced by the new m4f): same prototypes, namespace
@@ -28,8 +29,8 @@
 #endif
 
 #define haetae_ntt332 HAETAE_NAMESPACE(ntt332)
-void haetae_ntt332(int32_t poly[N]);
+void haetae_ntt332(int16_t poly[N]);
 #define haetae_invntt332_tomont HAETAE_NAMESPACE(invntt332_tomont)
-void haetae_invntt332_tomont(int32_t poly[N]);
+void haetae_invntt332_tomont(int16_t poly[N]);
 
 #endif /* NTT332_H */
