@@ -1,5 +1,6 @@
 /*
  * Copyright 2026 YoungBeom Kim, Christine van Vredendaal, Gustavo Banegas, and Seog Chung Seo
+ * Modifications Copyright 2026 MinGi Kim.
  *
  * Derived from the HAETAE reference implementation, Copyright (c) 2026
  * Team HAETAE, MIT License (see LICENSE).
@@ -25,9 +26,9 @@
 #include <stdint.h>
 
 
-void poly_decompose_stream_pack(uint8_t pk[CRYPTO_PUBLICKEYBYTES], poly *v, size_t count)
+void poly_decompose_stream_pack(uint8_t pk[CRYPTO_PUBLICKEYBYTES], poly16 *v, size_t count)
 {
-    int32_t t;
+    int32_t t, x;
 
     pk += SEEDBYTES + count * POLYQ_PACKEDBYTES;
 
@@ -36,21 +37,29 @@ void poly_decompose_stream_pack(uint8_t pk[CRYPTO_PUBLICKEYBYTES], poly *v, size
     int b_idx;
     for (int j = 0; j < (N >> 3); j++)
     {
-        r[0] = decompose_vk(&t, v->coeffs[8 * j + 0]);
+        x = v->coeffs[8 * j + 0];
+        r[0] = decompose_vk(&t, x + ((x >> 31) & Q));
         v->coeffs[8 * j + 0] = t;
-        r[1] = decompose_vk(&t, v->coeffs[8 * j + 1]);
+        x = v->coeffs[8 * j + 1];
+        r[1] = decompose_vk(&t, x + ((x >> 31) & Q));
         v->coeffs[8 * j + 1] = t;
-        r[2] = decompose_vk(&t, v->coeffs[8 * j + 2]);
+        x = v->coeffs[8 * j + 2];
+        r[2] = decompose_vk(&t, x + ((x >> 31) & Q));
         v->coeffs[8 * j + 2] = t;
-        r[3] = decompose_vk(&t, v->coeffs[8 * j + 3]);
+        x = v->coeffs[8 * j + 3];
+        r[3] = decompose_vk(&t, x + ((x >> 31) & Q));
         v->coeffs[8 * j + 3] = t;
-        r[4] = decompose_vk(&t, v->coeffs[8 * j + 4]);
+        x = v->coeffs[8 * j + 4];
+        r[4] = decompose_vk(&t, x + ((x >> 31) & Q));
         v->coeffs[8 * j + 4] = t;
-        r[5] = decompose_vk(&t, v->coeffs[8 * j + 5]);
+        x = v->coeffs[8 * j + 5];
+        r[5] = decompose_vk(&t, x + ((x >> 31) & Q));
         v->coeffs[8 * j + 5] = t;
-        r[6] = decompose_vk(&t, v->coeffs[8 * j + 6]);
+        x = v->coeffs[8 * j + 6];
+        r[6] = decompose_vk(&t, x + ((x >> 31) & Q));
         v->coeffs[8 * j + 6] = t;
-        r[7] = decompose_vk(&t, v->coeffs[8 * j + 7]);
+        x = v->coeffs[8 * j + 7];
+        r[7] = decompose_vk(&t, x + ((x >> 31) & Q));
         v->coeffs[8 * j + 7] = t;
 
         b_idx = 15 * j;
@@ -75,7 +84,8 @@ void poly_decompose_stream_pack(uint8_t pk[CRYPTO_PUBLICKEYBYTES], poly *v, size
     int32_t r;
     for (unsigned int i = 0; i < N; ++i)
     {
-        r = decompose_vk(&t, v->coeffs[i]);
+        x = v->coeffs[i];
+        r = decompose_vk(&t, x + ((x >> 31) & Q));
         v->coeffs[i] = t;
         pk[2 * i + 0] = r >> 0;
         pk[2 * i + 1] = r >> 8;
@@ -86,50 +96,47 @@ void poly_decompose_stream_pack(uint8_t pk[CRYPTO_PUBLICKEYBYTES], poly *v, size
 /*************************************************
  * Name:        poly_add
  *
- * Description: Add polynomials. No modular reduction is performed.
+ * Description: Add polynomials.
  *
- * Arguments:   - poly *c: pointer to output polynomial
- *              - const poly *a: pointer to first summand
- *              - const poly *b: pointer to second summand
+ * Arguments:   - poly16 *c: pointer to output polynomial
+ *              - const poly16 *a: pointer to first summand
+ *              - const poly16 *b: pointer to second summand
  **************************************************/
-void poly_add(poly *c, const poly *a, const poly *b)
+void poly_add(poly16 *c, const poly16 *a, const poly16 *b)
 {
     unsigned int i;
 
     for (i = 0; i < N; ++i)
-        c->coeffs[i] = a->coeffs[i] + b->coeffs[i];
+        c->coeffs[i] = barrett_reduce(a->coeffs[i] + b->coeffs[i]);
 }
 
-/*************************************************
- * Name:        poly_sub
- *
- * Description: Subtract polynomials. No modular reduction is
- *              performed.
- *
- * Arguments:   - poly *c: pointer to output polynomial
- *              - const poly *a: pointer to first input polynomial
- *              - const poly *b: pointer to second input polynomial to be
- *                               subtraced from first input polynomial
- **************************************************/
-void poly_sub(poly *c, const poly *a, const poly *b)
+void poly_narrow(poly16 *r, const poly *a)
 {
     unsigned int i;
 
     for (i = 0; i < N; ++i)
-        c->coeffs[i] = a->coeffs[i] - b->coeffs[i];
+        r->coeffs[i] = (int16_t)a->coeffs[i];
+}
+
+void polyeta_unpack(poly16 *r, const uint8_t *a)
+{
+    unsigned int i;
+
+    for (i = 0; i < N; ++i)
+        r->coeffs[i] = (int16_t)polyeta_coeff(a, i);
 }
 
 /*************************************************
  * Name:        poly_frommont
  *
  * Description: Multiply each coefficient by MONT = 2^32 mod Q (Montgomery
- *              multiplication by MONTSQ; outputs in (-Q, Q)). This removes
+ *              multiplication by MONTSQ). This removes
  *              the factor 2^{-32} of a poly_pointwise_montgomery product, as
  *              polyveck_frommont of the reference implementation.
  *
- * Arguments:   - poly *a: pointer to input/output polynomial
+ * Arguments:   - poly16 *a: pointer to input/output polynomial
  **************************************************/
-void poly_frommont(poly *a)
+void poly_frommont(poly16 *a)
 {
     unsigned int i;
     for (i = 0; i < N; ++i)
@@ -140,22 +147,15 @@ void poly_frommont(poly *a)
  * Name:        poly_double_negate
  *
  * Description: Multiply each coefficient by -2 mod Q (Montgomery
- *              multiplication by -2 * MONT; outputs in (-Q, Q)).
+ *              multiplication by -2 * MONT).
  *
- * Arguments:   - poly *a: pointer to input/output polynomial
+ * Arguments:   - poly16 *a: pointer to input/output polynomial
  **************************************************/
-void poly_double_negate(poly *a)
+void poly_double_negate(poly16 *a)
 {
     unsigned int i;
     for (i = 0; i < N; ++i)
         a->coeffs[i] = montgomery_reduce((int64_t)a->coeffs[i] * MONT * -2);
-}
-
-void poly_caddq(poly *a)
-{
-    unsigned int i;
-    for (i = 0; i < N; ++i)
-        a->coeffs[i] = caddq(a->coeffs[i]);
 }
 
 /*************************************************
@@ -165,16 +165,72 @@ void poly_caddq(poly *a)
  *              representation and multiplication of resulting polynomial
  *              by 2^{-32}.
  *
- * Arguments:   - poly *c: pointer to output polynomial
- *              - const poly *a: pointer to first input polynomial
- *              - const poly *b: pointer to second input polynomial
+ * Arguments:   - poly16 *c: pointer to output polynomial
+ *              - const poly16 *a: pointer to first input polynomial
+ *              - const poly16 *b: pointer to second input polynomial
  **************************************************/
-void poly_pointwise_montgomery(poly *c, const poly *a, const poly *b)
+void poly_pointwise_montgomery(poly16 *c, const poly16 *a, const poly16 *b)
 {
     unsigned int i;
 
     for (i = 0; i < N; ++i)
         c->coeffs[i] = montgomery_reduce((int64_t)a->coeffs[i] * b->coeffs[i]);
+}
+
+enum { UNIFORM_SET, UNIFORM_ADDTO, UNIFORM_DOUBLE_ADDTO, UNIFORM_ADD, UNIFORM_COL0 };
+
+static inline __attribute__((always_inline)) void poly_uniform_op(poly16 *a, const uint8_t seed[SEEDBYTES], uint16_t nonce,
+                            const poly16 *b, int op)
+{
+    unsigned int ctr = 0;
+    unsigned int buflen = STREAM128_BLOCKBYTES;
+    unsigned int off;
+    unsigned int pos = 0;
+    int32_t t;
+
+    uint8_t buf[STREAM128_BLOCKBYTES + 1];
+    stream128_state state;
+
+    stream128_init(&state, seed, nonce);
+    stream128_squeezeblocks(buf, 1, &state);
+
+    for (;;) {
+        while (ctr < N && pos + 2 <= buflen) {
+            t = buf[pos++];
+            t |= (int32_t)buf[pos++] << 8;
+            if (t < Q) {
+                switch (op) {
+                case UNIFORM_SET:
+                    a->coeffs[ctr] = montgomery_reduce((int64_t)t * b->coeffs[ctr]);
+                    break;
+                case UNIFORM_DOUBLE_ADDTO:
+                    t *= 2;
+                    if (t >= Q) t -= Q;
+                    /* fall through */
+                case UNIFORM_ADDTO:
+                    a->coeffs[ctr] = barrett_reduce(a->coeffs[ctr] + montgomery_reduce((int64_t)t * b->coeffs[ctr]));
+                    break;
+                case UNIFORM_ADD:
+                    a->coeffs[ctr] = barrett_reduce(a->coeffs[ctr] + t);
+                    break;
+                default:
+                    a->coeffs[ctr] = barrett_reduce(2 * t - 4 * a->coeffs[ctr]);
+                    break;
+                }
+                ctr++;
+            }
+        }
+        if (ctr == N)
+            break;
+
+        off = buflen & 1U;
+        if (off) {
+            buf[0] = buf[buflen - 1];
+        }
+        stream128_squeezeblocks(buf + off, 1, &state);
+        buflen = STREAM128_BLOCKBYTES + off;
+        pos = 0;
+    }
 }
 
 /*
@@ -183,309 +239,32 @@ void poly_pointwise_montgomery(poly *c, const poly *a, const poly *b)
  * multiplies each coefficient with src_hat, storing the result in dest.
  * The sampled polynomial is never stored.
  */
-void poly_uniform_frozen_pointwise_montgomery_set(poly *dest,
-    const uint8_t seed[SEEDBYTES], uint16_t nonce, const poly *src_hat)
+void poly_uniform_frozen_pointwise_montgomery_set(poly16 *dest,
+    const uint8_t seed[SEEDBYTES], uint16_t nonce, const poly16 *src_hat)
 {
-    unsigned int ctr = 0;
-    unsigned int buflen = 0;
-    unsigned int off;
-    unsigned int pos;
-    uint32_t t;
-
-    uint8_t buf[STREAM128_BLOCKBYTES + 1];
-    stream128_state state;
-
-    stream128_init(&state, seed, nonce);
-
-    stream128_squeezeblocks(buf, 1, &state);
-    buflen = STREAM128_BLOCKBYTES;
-
-    /* Inline rejection sampling + immediate pointwise multiply */
-    pos = 0;
-    while (ctr < N && pos + 2 <= buflen) {
-        t = buf[pos++];
-        t |= (uint32_t)buf[pos++] << 8;
-        if (t < Q) {
-            dest->coeffs[ctr] = montgomery_reduce((int64_t)(uint16_t)t * src_hat->coeffs[ctr]);
-            ctr++;
-        }
-    }
-
-    while (ctr < N) {
-        off = buflen & 1U;
-        if (off) {
-            buf[0] = buf[buflen - 1];
-        }
-        stream128_squeezeblocks(buf + off, 1, &state);
-        buflen = STREAM128_BLOCKBYTES + off;
-
-        pos = 0;
-        while (ctr < N && pos + 2 <= buflen) {
-            t = buf[pos++];
-            t |= (uint32_t)buf[pos++] << 8;
-            if (t < Q) {
-                dest->coeffs[ctr] = montgomery_reduce((int64_t)(uint16_t)t * src_hat->coeffs[ctr]);
-                ctr++;
-            }
-        }
-    }
+    poly_uniform_op(dest, seed, nonce, src_hat, UNIFORM_SET);
 }
 
 /*
  * Fused uniform-frozen sampling + pointwise Montgomery multiplication (addto).
  * Same as _set variant but accumulates into acc instead of overwriting.
  */
-void poly_uniform_frozen_pointwise_montgomery_addto(poly *acc,
-    const uint8_t seed[SEEDBYTES], uint16_t nonce, const poly *src_hat)
+void poly_uniform_frozen_pointwise_montgomery_addto(poly16 *acc,
+    const uint8_t seed[SEEDBYTES], uint16_t nonce, const poly16 *src_hat)
 {
-    unsigned int ctr = 0;
-    unsigned int buflen = 0;
-    unsigned int off;
-    unsigned int pos;
-    uint32_t t;
-
-    uint8_t buf[STREAM128_BLOCKBYTES + 1];
-    stream128_state state;
-
-    stream128_init(&state, seed, nonce);
-
-    stream128_squeezeblocks(buf, 1, &state);
-    buflen = STREAM128_BLOCKBYTES;
-
-    pos = 0;
-    while (ctr < N && pos + 2 <= buflen) {
-        t = buf[pos++];
-        t |= (uint32_t)buf[pos++] << 8;
-        if (t < Q) {
-            acc->coeffs[ctr] += montgomery_reduce((int64_t)(uint16_t)t * src_hat->coeffs[ctr]);
-            ctr++;
-        }
-    }
-
-    while (ctr < N) {
-        off = buflen & 1U;
-        if (off) {
-            buf[0] = buf[buflen - 1];
-        }
-        stream128_squeezeblocks(buf + off, 1, &state);
-        buflen = STREAM128_BLOCKBYTES + off;
-
-        pos = 0;
-        while (ctr < N && pos + 2 <= buflen) {
-            t = buf[pos++];
-            t |= (uint32_t)buf[pos++] << 8;
-            if (t < Q) {
-                acc->coeffs[ctr] += montgomery_reduce((int64_t)(uint16_t)t * src_hat->coeffs[ctr]);
-                ctr++;
-            }
-        }
-    }
+    poly_uniform_op(acc, seed, nonce, src_hat, UNIFORM_ADDTO);
 }
 
-void poly_uniform_frozen_double_pointwise_montgomery_addto(poly *acc,
-    const uint8_t seed[SEEDBYTES], uint16_t nonce, const poly *src_hat)
+void poly_uniform_frozen_double_pointwise_montgomery_addto(poly16 *acc,
+    const uint8_t seed[SEEDBYTES], uint16_t nonce, const poly16 *src_hat)
 {
-    unsigned int ctr = 0;
-    unsigned int buflen = 0;
-    unsigned int off;
-    unsigned int pos;
-    uint32_t t;
-
-    uint8_t buf[STREAM128_BLOCKBYTES + 1];
-    stream128_state state;
-
-    stream128_init(&state, seed, nonce);
-
-    stream128_squeezeblocks(buf, 1, &state);
-    buflen = STREAM128_BLOCKBYTES;
-
-    pos = 0;
-    while (ctr < N && pos + 2 <= buflen) {
-        t = buf[pos++];
-        t |= (uint32_t)buf[pos++] << 8;
-        if (t < Q) {
-            t *= 2u;
-            if (t >= Q) t -= Q;
-            acc->coeffs[ctr] += montgomery_reduce((int64_t)(uint16_t)t * src_hat->coeffs[ctr]);
-            ctr++;
-        }
-    }
-
-    while (ctr < N) {
-        off = buflen & 1U;
-        if (off) {
-            buf[0] = buf[buflen - 1];
-        }
-        stream128_squeezeblocks(buf + off, 1, &state);
-        buflen = STREAM128_BLOCKBYTES + off;
-
-        pos = 0;
-        while (ctr < N && pos + 2 <= buflen) {
-            t = buf[pos++];
-            t |= (uint32_t)buf[pos++] << 8;
-            if (t < Q) {
-                t *= 2u;
-                if (t >= Q) t -= Q;
-                acc->coeffs[ctr] += montgomery_reduce((int64_t)(uint16_t)t * src_hat->coeffs[ctr]);
-                ctr++;
-            }
-        }
-    }
+    poly_uniform_op(acc, seed, nonce, src_hat, UNIFORM_DOUBLE_ADDTO);
 }
 
-/*************************************************
- * Name:        poly_reduce2q
- *
- * Description: Inplace reduction of all coefficients of polynomial to 2q
- *
- * Arguments:   - poly *a: pointer to input/output polynomial
- **************************************************/
-void poly_reduce2q(poly *a)
+void poly_uniform_add(poly16 *a, const uint8_t seed[SEEDBYTES], uint16_t nonce)
 {
-    unsigned int i;
-
-    for (i = 0; i < N; ++i)
-        a->coeffs[i] = reduce32_2q(a->coeffs[i]);
+    poly_uniform_op(a, seed, nonce, NULL, UNIFORM_ADD);
 }
-
-/*************************************************
- * Name:        poly_freeze2q
- *
- * Description: For all coefficients of in/out polynomial compute standard
- *              representative r = a mod^+ 2Q
- *
- * Arguments:   - poly *a: pointer to input/output polynomial
- **************************************************/
-void poly_freeze2q(poly *a)
-{
-    unsigned int i;
-
-    for (i = 0; i < N; ++i)
-        a->coeffs[i] = freeze2q(a->coeffs[i]);
-}
-
-/*************************************************
- * Name:        poly_freeze
- *
- * Description: For all coefficients of in/out polynomial compute standard
- *              representative r = a mod^+ Q
- *
- * Arguments:   - poly *a: pointer to input/output polynomial
- **************************************************/
-void poly_freeze(poly *a)
-{
-    unsigned int i;
-
-    for (i = 0; i < N; ++i)
-        a->coeffs[i] = freeze(a->coeffs[i]);
-}
-
-/*************************************************
- * Name:        poly_uniform
- *
- * Description: Sample polynomial with uniformly random coefficients
- *              in [0,Q-1] by performing rejection sampling on the
- *              output stream of SHAKE128(seed|nonce)
- *
- * Arguments:   - poly *a: pointer to output polynomial
- *              - const uint8_t seed[]: byte array with seed of length SEEDBYTES
- *              - uint16_t nonce: 2-byte nonce
- **************************************************/
-#define POLY_UNIFORM_NBLOCKS \
-    ((512 + STREAM128_BLOCKBYTES - 1) / STREAM128_BLOCKBYTES)
-// N * 2(random bytes for [0, Q - 1])
-
-/*
-void poly_uniform(poly *a, const uint8_t seed[SEEDBYTES], uint16_t nonce)
-{
-    unsigned int i, ctr, off;
-    unsigned int buflen = POLY_UNIFORM_NBLOCKS * STREAM128_BLOCKBYTES;
-    uint8_t buf[POLY_UNIFORM_NBLOCKS * STREAM128_BLOCKBYTES + 1];
-    stream128_state state;
-
-    stream128_init(&state, seed, nonce);
-    stream128_squeezeblocks(buf, POLY_UNIFORM_NBLOCKS, &state);
-
-    ctr = rej_uniform(a->coeffs, N, buf, buflen);
-
-    while (ctr < N)
-    {
-        off = buflen % 2;
-        for (i = 0; i < off; ++i)
-            buf[i] = buf[buflen - off + i];
-
-        stream128_squeezeblocks(buf + off, 1, &state);
-        buflen = STREAM128_BLOCKBYTES + off;
-        ctr += rej_uniform(a->coeffs + ctr, N - ctr, buf, buflen);
-    }
-}
-    */
-
-void poly_uniform(poly *a, const uint8_t seed[SEEDBYTES], uint16_t nonce) {
-    unsigned int ctr = 0;
-    unsigned int buflen = 0;
-    unsigned int off;
-
-    /* only one block + 1 byte carry */
-    uint8_t buf[STREAM128_BLOCKBYTES + 1];
-    stream128_state state;
-
-    stream128_init(&state, seed, nonce);
-
-    /* first block */
-    stream128_squeezeblocks(buf, 1, &state);
-    buflen = STREAM128_BLOCKBYTES;
-
-    ctr = rej_uniform(a->coeffs, N, buf, buflen);
-
-    while (ctr < N) {
-        /* carry 1 byte if buflen is odd */
-        off = buflen & 1U;
-        if (off) {
-            buf[0] = buf[buflen - 1];
-        }
-
-        /* squeeze exactly one more block into buf[off..] */
-        stream128_squeezeblocks(buf + off, 1, &state);
-        buflen = STREAM128_BLOCKBYTES + off;
-
-        ctr += rej_uniform(a->coeffs + ctr, N - ctr, buf, buflen);
-    }
-}
-
-void poly_uniform_add(poly *a, const uint8_t seed[SEEDBYTES], uint16_t nonce)
-{
-    unsigned int ctr = 0;
-    unsigned int buflen = 0;
-    unsigned int off;
-
-    /* only one block + 1 byte carry */
-    uint8_t buf[STREAM128_BLOCKBYTES + 1];
-    stream128_state state;
-
-    stream128_init(&state, seed, nonce);
-
-    /* first block */
-    stream128_squeezeblocks(buf, 1, &state);
-    buflen = STREAM128_BLOCKBYTES;
-
-    ctr = rej_uniform_add(a->coeffs, N, buf, buflen);
-
-    while (ctr < N)
-    {
-        off = buflen & 1U;
-        if (off)
-        {
-            buf[0] = buf[buflen - 1];
-        }
-
-        stream128_squeezeblocks(buf + off, 1, &state);
-        buflen = STREAM128_BLOCKBYTES + off;
-
-        ctr += rej_uniform_add(a->coeffs + ctr, N - ctr, buf, buflen);
-    }
-}
-
 
 /*************************************************
  * Name:        poly_uniform_eta
@@ -527,7 +306,7 @@ static uint8_t hammingWeight_8(uint8_t x)
 }
 #endif
 
-void poly_challenge_from_xof(poly *c, xof256_state *state)
+void poly_challenge_from_xof(poly16 *c, xof256_state *state)
 {
 #if (HAETAE_MODE == 2) || (HAETAE_MODE == 3)
     unsigned int i, b, pos = 0;
@@ -582,15 +361,6 @@ void poly_challenge_from_xof(poly *c, xof256_state *state)
 #endif
 }
 
-void poly_decomposed_pack(uint8_t *buf, const poly *a)
-{
-    unsigned int i;
-    for (i = 0; i < N; i++)
-    {
-        buf[i] = a->coeffs[i];
-    }
-}
-
 /*************************************************
  * Name:        poly_pack_highbits
  *
@@ -603,9 +373,9 @@ void poly_decomposed_pack(uint8_t *buf, const poly *a)
  *
  * Arguments:   - uint8_t *buf: pointer to output array of
  *                              POLY_HIGHBITS_PACKEDBYTES bytes
- *              - const poly *a: pointer to input polynomial
+ *              - const poly16 *a: pointer to input polynomial
  **************************************************/
-void poly_pack_highbits(uint8_t *buf, const poly *a) {
+void poly_pack_highbits(uint8_t *buf, const poly16 *a) {
     unsigned int i;
 #if (HAETAE_MODE == 2) || (HAETAE_MODE == 3)
     for (i = 0; i < N; i++) {
@@ -649,14 +419,14 @@ void poly_pack_highbits(uint8_t *buf, const poly *a) {
  *
  * Description: Bit-pack polynomial: modes 2 and 3 with coefficients in
  *              [0, 2^15 - 1] (15 bits each; the public key stores the rounded
- *              b, at most (Q + 1) / 2), mode 5 with coefficients in
- *              [0, Q - 1] (16 bits each).
+ *              b, at most (Q + 1) / 2), mode 5 with coefficients mod Q
+ *              (16 bits each, standard representative).
  *
  * Arguments:   - uint8_t *r: pointer to output byte array with at least
  *                            POLYQ_PACKEDBYTES bytes
- *              - const poly *a: pointer to input polynomial
+ *              - const poly16 *a: pointer to input polynomial
  **************************************************/
-void polyq_pack(uint8_t *r, const poly *a)
+void polyq_pack(uint8_t *r, const poly16 *a)
 {
     unsigned int i;
 #if D == 1
@@ -693,25 +463,26 @@ void polyq_pack(uint8_t *r, const poly *a)
 #else
     for (i = 0; i < N / 1; ++i)
     {
-        r[2 * i + 0] = a->coeffs[1 * i + 0] >> 0;
-        r[2 * i + 1] = a->coeffs[1 * i + 0] >> 8;
+        const int32_t t = a->coeffs[i] + ((a->coeffs[i] >> 15) & Q);
+        r[2 * i + 0] = t >> 0;
+        r[2 * i + 1] = t >> 8;
     }
 #endif
 }
 
+#if D == 1
 /*************************************************
  * Name:        polyq_unpack
  *
- * Description: Unpack polynomial packed by polyq_pack (15 or 16 bits per
+ * Description: Unpack polynomial packed by polyq_pack (15 bits per
  *              coefficient).  No range check is performed.
  *
- * Arguments:   - poly *r: pointer to output polynomial
+ * Arguments:   - poly16 *r: pointer to output polynomial
  *              - const uint8_t *a: byte array with bit-packed polynomial
  **************************************************/
-void polyq_unpack(poly *r, const uint8_t *a)
+static void polyq_unpack(poly16 *r, const uint8_t *a)
 {
     unsigned int i;
-#if D == 1
     int b_idx = 0, d_idx = 0;
 
     for (i = 0; i < (N >> 3); ++i)
@@ -741,16 +512,14 @@ void polyq_unpack(poly *r, const uint8_t *a)
         r->coeffs[d_idx + 7] =
             ((a[b_idx + 13] >> 1) & 0x7f) | ((a[b_idx + 14] & 0xff) << 7);
     }
-
-#else
-    for (i = 0; i < N / 1; ++i)
-    {
-        r->coeffs[1 * i + 0] = a[2 * i + 0] >> 0;
-        r->coeffs[1 * i + 0] |= (uint16_t)a[2 * i + 1] << 8;
-        r->coeffs[1 * i + 0] &= 0xffff;
-    }
-#endif
 }
+
+void poly_uniform_col0(poly16 *a, const uint8_t *b, const uint8_t seed[SEEDBYTES], uint16_t nonce)
+{
+    polyq_unpack(a, b);
+    poly_uniform_op(a, seed, nonce, NULL, UNIFORM_COL0);
+}
+#endif
 
 #if D == 0
 /*
@@ -758,7 +527,7 @@ void polyq_unpack(poly *r, const uint8_t *a)
  * Avoids allocating a full poly for the unpacked pk row.
  * pk stores 16-bit LE NTT coefficients.
  */
-void polyq_unpack_pointwise_montgomery(poly *dest, const uint8_t *a, const poly *src_hat)
+void polyq_unpack_pointwise_montgomery(poly16 *dest, const uint8_t *a, const poly16 *src_hat)
 {
     for (unsigned int i = 0; i < N; i++) {
         uint16_t t = (uint16_t)a[2 * i] | ((uint16_t)a[2 * i + 1] << 8);
@@ -795,42 +564,6 @@ void polyeta_pack(uint8_t *r, const poly *a)
 }
 
 /*************************************************
- * Name:        polyeta_unpack
- *
- * Description: Unpack polynomial with coefficients in [-ETA,ETA] packed by
- *              polyeta_pack.  No range check is performed (other inputs
- *              give coefficients down to ETA - 3).
- *
- * Arguments:   - poly *r: pointer to output polynomial
- *              - const uint8_t *a: byte array with bit-packed polynomial
- **************************************************/
-void polyeta_unpack(poly *r, const uint8_t *a)
-{
-    unsigned int i;
-
-    for (i = 0; i < N / 4; ++i)
-    {
-        r->coeffs[4 * i + 0] = a[i] >> 0;
-        r->coeffs[4 * i + 0] &= 0x3;
-
-        r->coeffs[4 * i + 1] = a[i] >> 2;
-        r->coeffs[4 * i + 1] &= 0x3;
-
-        r->coeffs[4 * i + 2] = a[i] >> 4;
-        r->coeffs[4 * i + 2] &= 0x3;
-
-        r->coeffs[4 * i + 3] = a[i] >> 6;
-        r->coeffs[4 * i + 3] &= 0x3;
-
-        r->coeffs[4 * i + 0] = ETA - r->coeffs[4 * i + 0];
-        r->coeffs[4 * i + 1] = ETA - r->coeffs[4 * i + 1];
-        r->coeffs[4 * i + 2] = ETA - r->coeffs[4 * i + 2];
-        r->coeffs[4 * i + 3] = ETA - r->coeffs[4 * i + 3];
-    }
-
-}
-
-/*************************************************
  * Name:        poly2eta_pack
  *
  * Description: Bit-pack polynomial with coefficients in [-ETA-1,ETA+1]
@@ -862,56 +595,8 @@ void poly2eta_pack(uint8_t *r, const poly *a)
     }
 }
 
-/*************************************************
- * Name:        poly2eta_unpack
- *
- * Description: Unpack polynomial with coefficients in [-ETA-1,ETA+1] packed by
- *              poly2eta_pack.  No range check is performed (other inputs
- *              give coefficients down to 2 * ETA - 7).
- *
- * Arguments:   - poly *r: pointer to output polynomial
- *              - const uint8_t *a: byte array with bit-packed polynomial
- **************************************************/
-void poly2eta_unpack(poly *r, const uint8_t *a)
-{
-    unsigned int i;
-
-    for (i = 0; i < N / 8; ++i)
-    {
-        r->coeffs[8 * i + 0] = (a[3 * i + 0] >> 0) & 7;
-        r->coeffs[8 * i + 1] = (a[3 * i + 0] >> 3) & 7;
-        r->coeffs[8 * i + 2] = ((a[3 * i + 0] >> 6) | (a[3 * i + 1] << 2)) & 7;
-        r->coeffs[8 * i + 3] = (a[3 * i + 1] >> 1) & 7;
-        r->coeffs[8 * i + 4] = (a[3 * i + 1] >> 4) & 7;
-        r->coeffs[8 * i + 5] = ((a[3 * i + 1] >> 7) | (a[3 * i + 2] << 1)) & 7;
-        r->coeffs[8 * i + 6] = (a[3 * i + 2] >> 2) & 7;
-        r->coeffs[8 * i + 7] = (a[3 * i + 2] >> 5) & 7;
-
-        r->coeffs[8 * i + 0] = 2 * ETA - r->coeffs[8 * i + 0];
-        r->coeffs[8 * i + 1] = 2 * ETA - r->coeffs[8 * i + 1];
-        r->coeffs[8 * i + 2] = 2 * ETA - r->coeffs[8 * i + 2];
-        r->coeffs[8 * i + 3] = 2 * ETA - r->coeffs[8 * i + 3];
-        r->coeffs[8 * i + 4] = 2 * ETA - r->coeffs[8 * i + 4];
-        r->coeffs[8 * i + 5] = 2 * ETA - r->coeffs[8 * i + 5];
-        r->coeffs[8 * i + 6] = 2 * ETA - r->coeffs[8 * i + 6];
-        r->coeffs[8 * i + 7] = 2 * ETA - r->coeffs[8 * i + 7];
-    }
-}
-
-void poly_fromcrt0(poly *w, const poly *u)
-{
-    unsigned int i;
-    int32_t xq;
-
-    for (i = 0; i < N; i++)
-    {
-        xq = u->coeffs[i];
-        w->coeffs[i] = xq + (Q & -(xq & 1));
-    }
-}
-
-void poly_ntt(poly *a) {
+void poly_ntt(poly16 *a) {
     ntt(&a->coeffs[0]);
 }
 
-void poly_invntt_tomont(poly *a) { invntt_tomont(&a->coeffs[0]); }
+void poly_invntt_tomont(poly16 *a) { invntt_tomont(&a->coeffs[0]); }

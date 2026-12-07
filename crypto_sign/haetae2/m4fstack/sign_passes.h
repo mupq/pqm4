@@ -1,5 +1,6 @@
 /*
  * Copyright 2026 YoungBeom Kim, Christine van Vredendaal, Gustavo Banegas, and Seog Chung Seo
+ * Modifications Copyright 2026 MinGi Kim.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -25,7 +26,7 @@
 #include <stddef.h>
 
 #define fs_passA_compute_challenge HAETAE_NAMESPACE(fs_passA_compute_challenge)
-void fs_passA_compute_challenge(poly *c, poly *shared, uint8_t *b_out,
+void fs_passA_compute_challenge(poly16 *c, poly16 *shared, uint8_t *b_out,
                                 uint16_t *accepted_start_out,
                                 uint16_t *next_counter_out,
                                 fp96_76 *scaling_out,
@@ -34,15 +35,15 @@ void fs_passA_compute_challenge(poly *c, poly *shared, uint8_t *b_out,
                                 const uint8_t *pkbytes);
 
 #define fs_passB_check_streaming HAETAE_NAMESPACE(fs_passB_check_streaming)
-int fs_passB_check_streaming(const poly *c, poly *shared, uint8_t b,
+int fs_passB_check_streaming(const poly16 *c, poly16 *shared, uint8_t b,
                              const uint8_t seedbuf[CRHBYTES],
                              uint16_t counter_start, const fp96_76 *scaling,
                              const uint8_t *sk_s1_packed,
                              const uint8_t *sk_s2_packed);
 
 #define fs_passC_hint_and_pack HAETAE_NAMESPACE(fs_passC_hint_and_pack)
-int fs_passC_hint_and_pack(uint8_t *sig, size_t *siglen, poly *shared,
-                           const poly *c, uint8_t b,
+int fs_passC_hint_and_pack(uint8_t *sig, size_t *siglen, poly16 *shared,
+                           const poly16 *c, uint8_t b,
                            const uint8_t seedbuf[CRHBYTES],
                            uint16_t counter_start, const fp96_76 *scaling,
                            const uint8_t *pkbytes, const uint8_t *sk_s1_packed,

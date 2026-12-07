@@ -1,5 +1,6 @@
 /*
  * Copyright 2026 YoungBeom Kim, Christine van Vredendaal, Gustavo Banegas, and Seog Chung Seo
+ * Modifications Copyright 2026 MinGi Kim.
  *
  * Derived from the HAETAE reference implementation, Copyright (c) 2026
  * Team HAETAE, MIT License (see LICENSE).
@@ -27,28 +28,6 @@
 
 int32_t fix_round(int32_t num) {
     return (num + LNHALF) >> LNBITS;
-}
-
-/*************************************************
- * Name:        polyfix_round
- *
- * Description: rounds a fixed polynomial to integer polynomial
- *
- * Arguments:   - poly *a: output integer polynomial
- *              - const polyfix *b: input fixed polynomial
- **************************************************/
-void polyfix_round(poly *a, const polyfix *b) {
-    unsigned i;
-
-    for (i = 0; i < N; ++i)
-        a->coeffs[i] = fix_round(b->coeffs[i]);
-}
-
-void polyfix_round_inplace(polyfix *a) {
-    unsigned i;
-    for (i = 0; i < N; ++i) {
-        a->coeffs[i] = fix_round(a->coeffs[i]);
-    }
 }
 
 /*
@@ -116,6 +95,35 @@ void hyperball_regen_single(polyfix *out,
     }
 
     /* If gauss_len == N+1, consume the (N+1)-th sample (discard). */
+    if (gauss_len > N) {
+        uint64_t samp;
+        fp96_76 sqr;
+        gauss_stream_sample(&gctx, &samp, &sqr);
+    }
+}
+
+void hyperball_regen_single_rounded(int16_t out[N],
+                                    const uint8_t seed[CRHBYTES],
+                                    uint16_t nonce_for_this_poly,
+                                    size_t gauss_len,
+                                    const fp96_76 *scaling_factor,
+                                    uint64_t *sqnorm) {
+    gauss_stream_ctx gctx;
+    unsigned int j;
+
+    gauss_stream_init(&gctx, seed, nonce_for_this_poly, gauss_len);
+
+    for (j = 0; j < N; j++) {
+        uint64_t samp;
+        fp96_76 sqr;
+        gauss_stream_sample(&gctx, &samp, &sqr);
+        uint8_t sign = (gctx.signs[j / 8] >> (j % 8)) & 1;
+        const int32_t y = fixpoint_mul_rnd13(samp, scaling_factor, sign);
+        if (sqnorm)
+            *sqnorm += (uint64_t)((int64_t)y * (int64_t)y);
+        out[j] = (int16_t)fix_round(y);
+    }
+
     if (gauss_len > N) {
         uint64_t samp;
         fp96_76 sqr;

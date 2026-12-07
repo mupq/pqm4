@@ -1,5 +1,6 @@
 /*
  * Copyright 2026 YoungBeom Kim, Christine van Vredendaal, Gustavo Banegas, and Seog Chung Seo
+ * Modifications Copyright 2026 MinGi Kim.
  *
  * Derived from the HAETAE reference implementation, Copyright (c) 2026
  * Team HAETAE, MIT License (see LICENSE).
@@ -25,14 +26,6 @@
 #include "symmetric.h"
 #include <stdint.h>
 #include <stddef.h>
-
-#define rej_uniform HAETAE_NAMESPACE(rej_uniform)
-unsigned int rej_uniform(int32_t *a, unsigned int len, const uint8_t *buf,
-                         unsigned int buflen);
-
-#define rej_uniform_add HAETAE_NAMESPACE(rej_uniform_add)
-unsigned int rej_uniform_add(int32_t *a, unsigned int len, const uint8_t *buf,
-                             unsigned int buflen);
 
 #define rej_eta HAETAE_NAMESPACE(rej_eta)
 unsigned int rej_eta(int32_t *a, unsigned int len, const uint8_t *buf,

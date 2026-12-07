@@ -1,5 +1,6 @@
 /* from Dilithium2 (pqm4); CC0, see ntt332.S.  Comments added for HAETAE
- * 1.2.0 (2026, YoungBeom Kim; also under CC0). */
+ * 1.2.0 (2026, YoungBeom Kim; also under CC0).  barrett_32 added (2026,
+ * MinGi Kim; also under CC0). */
 
 #ifndef MACROS_I
 #define MACROS_I
@@ -12,6 +13,12 @@
     smull \tmp, \a, \a, \b
     mul \tmp2, \tmp, \Qprime
     smlal \tmp, \a, \tmp2, \Q
+.endm
+
+// 2
+.macro barrett_32 a, Qbar, Q, tmp
+    smmulr \tmp, \a, \Qbar
+    mls \a, \tmp, \Q, \a
 .endm
 
 // 2

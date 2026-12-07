@@ -1,5 +1,6 @@
 /*
  * Copyright 2026 YoungBeom Kim, Christine van Vredendaal, Gustavo Banegas, and Seog Chung Seo
+ * Modifications Copyright 2026 MinGi Kim.
  *
  * Derived from the HAETAE reference implementation, Copyright (c) 2026
  * Team HAETAE, MIT License (see LICENSE).
@@ -31,82 +32,81 @@ typedef struct {
     int32_t coeffs[N];
 } poly;
 
+typedef struct {
+    int16_t coeffs[N];
+} poly16;
+
+typedef struct {
+    int8_t coeffs[N];
+} poly8;
+
+static inline int32_t polyeta_coeff(const uint8_t *a, unsigned int i) {
+    return ETA - ((a[i >> 2] >> (2 * (i & 3))) & 3);
+}
+
+#if D == 1
+static inline int32_t poly2eta_coeff(const uint8_t *a, unsigned int i) {
+    const unsigned int bit = 3 * i;
+    uint32_t t = a[bit >> 3];
+    if ((bit & 7) > 5)
+        t |= (uint32_t)a[(bit >> 3) + 1] << 8;
+    return 2 * ETA - (int32_t)((t >> (bit & 7)) & 7);
+}
+#endif
+
 #define poly_uniform_frozen_pointwise_montgomery_set HAETAE_NAMESPACE(poly_uniform_frozen_pointwise_montgomery_set)
-void poly_uniform_frozen_pointwise_montgomery_set(poly *dest, const uint8_t seed[SEEDBYTES], uint16_t nonce, const poly *src_hat);
-
+void poly_uniform_frozen_pointwise_montgomery_set(poly16 *dest, const uint8_t seed[SEEDBYTES], uint16_t nonce, const poly16 *src_hat);
 #define poly_uniform_frozen_pointwise_montgomery_addto HAETAE_NAMESPACE(poly_uniform_frozen_pointwise_montgomery_addto)
-void poly_uniform_frozen_pointwise_montgomery_addto(poly *acc, const uint8_t seed[SEEDBYTES], uint16_t nonce, const poly *src_hat);
-
+void poly_uniform_frozen_pointwise_montgomery_addto(poly16 *acc, const uint8_t seed[SEEDBYTES], uint16_t nonce, const poly16 *src_hat);
 #define poly_uniform_frozen_double_pointwise_montgomery_addto HAETAE_NAMESPACE(poly_uniform_frozen_double_pointwise_montgomery_addto)
-void poly_uniform_frozen_double_pointwise_montgomery_addto(poly *acc, const uint8_t seed[SEEDBYTES], uint16_t nonce, const poly *src_hat);
+void poly_uniform_frozen_double_pointwise_montgomery_addto(poly16 *acc, const uint8_t seed[SEEDBYTES], uint16_t nonce, const poly16 *src_hat);
+#define poly_uniform_add HAETAE_NAMESPACE(poly_uniform_add)
+void poly_uniform_add(poly16 *a, const uint8_t seed[SEEDBYTES], uint16_t nonce);
+#if D == 1
+#define poly_uniform_col0 HAETAE_NAMESPACE(poly_uniform_col0)
+void poly_uniform_col0(poly16 *a, const uint8_t *b, const uint8_t seed[SEEDBYTES], uint16_t nonce);
+#endif
 
 #define poly_add HAETAE_NAMESPACE(poly_add)
-void poly_add(poly *c, const poly *a, const poly *b);
-#define poly_sub HAETAE_NAMESPACE(poly_sub)
-void poly_sub(poly *c, const poly *a, const poly *b);
+void poly_add(poly16 *c, const poly16 *a, const poly16 *b);
+#define poly_narrow HAETAE_NAMESPACE(poly_narrow)
+void poly_narrow(poly16 *r, const poly *a);
+#define polyeta_unpack HAETAE_NAMESPACE(polyeta_unpack)
+void polyeta_unpack(poly16 *r, const uint8_t *a);
+
 #define poly_frommont HAETAE_NAMESPACE(poly_frommont)
-void poly_frommont(poly *a);
-
+void poly_frommont(poly16 *a);
 #define poly_double_negate HAETAE_NAMESPACE(poly_double_negate)
-void poly_double_negate(poly *a);
-
-#define poly_caddq HAETAE_NAMESPACE(poly_caddq)
-void poly_caddq(poly *a);
-
+void poly_double_negate(poly16 *a);
 #define poly_pointwise_montgomery HAETAE_NAMESPACE(poly_pointwise_montgomery)
-void poly_pointwise_montgomery(poly *c, const poly *a, const poly *b);
+void poly_pointwise_montgomery(poly16 *c, const poly16 *a, const poly16 *b);
 
-#define poly_reduce2q HAETAE_NAMESPACE(poly_reduce2q)
-void poly_reduce2q(poly *a);
-#define poly_freeze2q HAETAE_NAMESPACE(poly_freeze2q)
-void poly_freeze2q(poly *a);
-#define poly_freeze HAETAE_NAMESPACE(poly_freeze)
-void poly_freeze(poly *a);
-
-#define poly_uniform HAETAE_NAMESPACE(poly_uniform)
-void poly_uniform(poly *a, const uint8_t seed[SEEDBYTES], uint16_t nonce);
 #define poly_uniform_eta HAETAE_NAMESPACE(poly_uniform_eta)
 void poly_uniform_eta(poly *a, const uint8_t seed[CRHBYTES], uint16_t nonce);
-#define poly_uniform_add HAETAE_NAMESPACE(poly_uniform_add)
-void poly_uniform_add(poly *a, const uint8_t seed[SEEDBYTES], uint16_t nonce);
 #define poly_challenge_from_xof HAETAE_NAMESPACE(poly_challenge_from_xof)
-void poly_challenge_from_xof(poly *c, xof256_state *state);
+void poly_challenge_from_xof(poly16 *c, xof256_state *state);
 
-#define poly_decomposed_pack HAETAE_NAMESPACE(poly_decomposed_pack)
-void poly_decomposed_pack(uint8_t *buf, const poly *a);
 #define poly_pack_highbits HAETAE_NAMESPACE(poly_pack_highbits)
-void poly_pack_highbits(uint8_t *buf, const poly *a);
-
+void poly_pack_highbits(uint8_t *buf, const poly16 *a);
 #define polyq_pack HAETAE_NAMESPACE(polyq_pack)
-void polyq_pack(uint8_t *r, const poly *a);
-#define polyq_unpack HAETAE_NAMESPACE(polyq_unpack)
-void polyq_unpack(poly *r, const uint8_t *a);
-
+void polyq_pack(uint8_t *r, const poly16 *a);
 #if D == 0
 #define polyq_unpack_pointwise_montgomery HAETAE_NAMESPACE(polyq_unpack_pointwise_montgomery)
-void polyq_unpack_pointwise_montgomery(poly *dest, const uint8_t *a, const poly *src_hat);
+void polyq_unpack_pointwise_montgomery(poly16 *dest, const uint8_t *a, const poly16 *src_hat);
 #endif
 
 #define polyeta_pack HAETAE_NAMESPACE(polyeta_pack)
 void polyeta_pack(uint8_t *r, const poly *a);
-#define polyeta_unpack HAETAE_NAMESPACE(polyeta_unpack)
-void polyeta_unpack(poly *r, const uint8_t *a);
 #define poly2eta_pack HAETAE_NAMESPACE(poly2eta_pack)
 void poly2eta_pack(uint8_t *r, const poly *a);
-#define poly2eta_unpack HAETAE_NAMESPACE(poly2eta_unpack)
-void poly2eta_unpack(poly *r, const uint8_t *a);
-
-#define poly_fromcrt0 HAETAE_NAMESPACE(poly_fromcrt0)
-void poly_fromcrt0(poly *w, const poly *u);
 
 #define poly_ntt HAETAE_NAMESPACE(poly_ntt)
-void poly_ntt(poly *a);
+void poly_ntt(poly16 *a);
 #define poly_invntt_tomont HAETAE_NAMESPACE(poly_invntt_tomont)
-void poly_invntt_tomont(poly *a);
-
+void poly_invntt_tomont(poly16 *a);
 
 #define poly_decompose_stream_pack HAETAE_NAMESPACE(poly_decompose_stream_pack)
-void poly_decompose_stream_pack(uint8_t pk[CRYPTO_PUBLICKEYBYTES], poly *v, size_t count);
+void poly_decompose_stream_pack(uint8_t pk[CRYPTO_PUBLICKEYBYTES], poly16 *v, size_t count);
 
 #endif
 // clang-format on
