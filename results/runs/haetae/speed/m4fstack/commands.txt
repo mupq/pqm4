@@ -1,0 +1,12 @@
+python3 -m venv .venv && . .venv/bin/activate && pip install -r requirements.txt
+# this run measured the m4fstack implementation only, with a runner that skips the others
+# benchmarks.py has no option for one implementation, so the step below measures all of them
+# selects the probe of the board measured here, for setups with several boards attached
+export MUPQ_OPENOCD_SERIAL=066EFF363732594D43255352
+# the serial port of that board on the measuring host
+UART=/dev/tty.usbmodem1103
+rm -rf obj elf bin bin-host benchmarks
+# writes the raw results to benchmarks/speed/
+python3 benchmarks.py -p nucleo-l4r5zi -u "$UART" -i 100 --nostack --nohashing --nosize haetae2 haetae3 haetae5
+# reads benchmarks/, writes benchmarks/converted.md, whose m4fstack rows reproduce those of this record
+python3 convert_benchmarks.py md > benchmarks/converted.md
