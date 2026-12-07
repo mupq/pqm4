@@ -45,5 +45,6 @@ EXCLUDED_SCHEMES = \
 	crypto_sign/falcon-1024% \
 	crypto_sign/falcon-512% \
 	crypto_sign/ov-Ip% \
+	crypto_sign/qruov% \
 
 include mk/opencm3.mk
