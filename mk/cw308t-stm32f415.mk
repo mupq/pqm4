@@ -22,6 +22,7 @@ EXCLUDED_SCHEMES = \
 	mupq/crypto_sign/snova-37-8-16-4% \
 	mupq/crypto_sign/snova-66-15-16-3% \
 	mupq/crypto_sign/snova-43-25-16-2% \
-	mupq/crypto_sign/snova-61-33-16-2%
+	mupq/crypto_sign/snova-61-33-16-2% \
+	crypto_sign/qruov5%
 
 include mk/opencm3.mk

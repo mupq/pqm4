@@ -1,0 +1,11 @@
+#include "params.h"
+#if (SECURITY_LEVEL == 1 || SECURITY_LEVEL == 3 || SECURITY_LEVEL == 5) && QRUOV_L == 10
+.syntax unified
+.cpu cortex-m4
+.thumb
+.text
+.align 2
+#include "l10_matrix_asm.h"
+l10_mxv_function expand_matrix_MxV_l10_asm, 1
+#endif
+.section .note.GNU-stack,"",%progbits
