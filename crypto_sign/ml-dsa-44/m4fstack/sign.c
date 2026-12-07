@@ -203,7 +203,7 @@ rej:
         /* Matrix-vector multiplication */
         for (size_t k_idx = 0; k_idx < K; k_idx++) {
           // sampling of y and packing into wcomp inlined into the basemul
-          poly_uniform_pointwise_montgomery_polywadd_stack(wcomp[k_idx], tmp0, rho, (k_idx << 8) + l_idx, &state.s128);
+          poly_uniform_pointwise_montgomery_polywadd_block(wcomp[k_idx], tmp0, rho, (k_idx << 8) + l_idx, &state.s128);
         }
       }
       nonce++;
@@ -222,7 +222,8 @@ rej:
   shake256_inc_absorb(&state.s256, sig, K*POLYW1_PACKEDBYTES);
   shake256_inc_finalize(&state.s256);
   shake256_inc_squeeze(sig, CTILDEBYTES, &state.s256);
-  poly_challenge(tmp0, sig);
+  /* the hash state and ccomp are unused here */
+  poly_challenge_extbuf(tmp0, sig, &state.s256, ccomp);
 
   poly_challenge_compress(ccomp, tmp0);
   
@@ -247,12 +248,8 @@ rej:
   }
 
 
-  /* Write signature */
-  unsigned int hint_n = 0;
-  unsigned int hints_written = 0;
   /* Check that subtracting cs2 does not change high bits of w and low bits
    * do not reveal secret information */
-  
   for(unsigned int k_idx = 0; k_idx < K; ++k_idx) {
     poly_challenge_decompress(tmp0, ccomp);
     poly_small_ntt_copy(scp, tmp0);
@@ -271,22 +268,39 @@ rej:
     if(poly_chknorm(tmp0, GAMMA2 - BETA)){
       goto rej;
     }
+  }
 
-    poly_schoolbook(tmp0, ccomp, sk + SEEDBYTES + TRBYTES + SEEDBYTES +
-      L*POLYETA_PACKEDBYTES + K*POLYETA_PACKEDBYTES + k_idx*POLYT0_PACKEDBYTES);
+  /* Write signature */
+  unsigned int hints_written = 0;
+  const uint8_t *t0 = sk + SEEDBYTES + TRBYTES + SEEDBYTES + L*POLYETA_PACKEDBYTES + K*POLYETA_PACKEDBYTES;
+
+  /* c*t0 and the hints are computed only for attempts that passed all checks above. Row 0 uses the schoolbook
+   * product; its slot of wcomp is free afterwards and holds NTT(c) in 24-bit packed form for the NTT products
+   * of the other rows. */
+  for(unsigned int k_idx = 0; k_idx < K; ++k_idx) {
+    if (k_idx == 0) {
+      poly_schoolbook(tmp0, ccomp, t0);
+    } else {
+      if (k_idx == 1) {
+        poly_challenge_decompress(tmp0, ccomp);
+        poly_ntt(tmp0);
+        polyw_pack(wcomp[0], tmp0);
+      }
+      polyt0_unpack(tmp0, t0 + k_idx*POLYT0_PACKEDBYTES);
+      poly_ntt(tmp0);
+      poly_pointwise_montgomery_polyw(tmp0, wcomp[0]);
+      poly_invntt_tomont(tmp0);
+      poly_reduce(tmp0);
+    }
 
     /* Compute hints for w1 */
-
     if(poly_chknorm(tmp0, GAMMA2)) {
       goto rej;
     }
 
-    hint_n += poly_make_hint_stack(tmp0, tmp0, wcomp[k_idx]);
-
-    if (hint_n > OMEGA) {
+    if (poly_make_hint_pack_stack(sig, k_idx, &hints_written, tmp0, wcomp[k_idx]) < 0) {
       goto rej;
     }
-    pack_sig_h(sig, tmp0, k_idx, &hints_written);
   }
   pack_sig_h_zero(sig, &hints_written);
   *siglen = CRYPTO_BYTES;
@@ -400,12 +414,15 @@ int crypto_sign_verify_ctx(const uint8_t *sig,
   shake256_inc_finalize(&s256);
   shake256_inc_squeeze(mu, CRHBYTES, &s256);
 
+  /* The challenge is sampled while the hash state and wcomp are unused,
+   * so that neither a second state nor a buffer goes on the stack */
+  poly_challenge_extbuf(&p, sig, &s256, wcomp);
+
   shake256_inc_init(&s256);
   shake256_inc_absorb(&s256, mu, CRHBYTES);
 
   /* Matrix-vector multiplication; compute Az - c2^dt1 */
-  poly_challenge_stack(&p, sig);
-  poly_challenge_compress(ccomp, &p);
+  poly_challenge_compress(ccomp, &p); // overwrites mu
 
   for (size_t k_idx = 0; k_idx < K; k_idx++) {
     for(size_t widx=0;widx<768;widx++){
@@ -413,7 +430,7 @@ int crypto_sign_verify_ctx(const uint8_t *sig,
     }
 
     polyz_unpack(&p, sig + CTILDEBYTES);
-    if(poly_chknorm(&p, GAMMA1 - BETA))
+    if(k_idx == 0 && poly_chknorm(&p, GAMMA1 - BETA))
       return -1;
     poly_ntt(&p);
     
@@ -421,7 +438,7 @@ int crypto_sign_verify_ctx(const uint8_t *sig,
 
     for (size_t l_idx = 1; l_idx < L; l_idx++) {
       polyz_unpack(&p, sig + CTILDEBYTES + l_idx*POLYZ_PACKEDBYTES);
-      if(poly_chknorm(&p, GAMMA1 - BETA))
+      if(k_idx == 0 && poly_chknorm(&p, GAMMA1 - BETA))
         return -1;
       poly_ntt(&p);
       poly_uniform_pointwise_montgomery_polywadd_stack(wcomp, &p, pk, (k_idx << 8) + l_idx, s128);

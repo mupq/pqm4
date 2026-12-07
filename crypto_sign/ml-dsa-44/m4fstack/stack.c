@@ -111,33 +111,29 @@ static inline int32_t polyt1_unpack_idx(const uint8_t *t1, unsigned idx){
     return coeff;
 }
 
+/* c*t0 with the loop over t0 outside: each t0 coefficient is unpacked once, without a second polynomial buffer. */
 void poly_schoolbook(poly *c, const uint8_t ccomp[68], const uint8_t *t0){
-  unsigned i,j,idx;
-  uint64_t signs = 0;
+  unsigned i,j,idx,pos,wrap;
+  uint64_t signs = 0, s;
+  int32_t t, mask;
   for(i = 0; i < N; i++) c->coeffs[i] = 0;
   for(i = 0; i < 8; i++) {
     signs |= ((uint64_t)ccomp[60+i]) << (8*i);
   }
 
-  for(idx = 0; idx < TAU; idx++){
-    i = ccomp[idx];
-    if(!(signs & 1)){
-        for(j = 0; i+j < N; j++){
-            c->coeffs[i+j] += polyt0_unpack_idx(t0, j);
-        }
-        for(j = N-i; j<N; j++){
-            c->coeffs[i+j-N] -= polyt0_unpack_idx(t0, j);
-        }
-    } else {
-        for(j = 0; i+j < N; j++){
-            c->coeffs[i+j] -= polyt0_unpack_idx(t0, j);
-        }
-        for(j = N-i; j<N; j++){
-            c->coeffs[i+j-N] += polyt0_unpack_idx(t0, j);
-        }
+  // loop over t0 outside: every coefficient of t0 is unpacked once
+  for(j = 0; j < N; j++){
+    t = polyt0_unpack_idx(t0, j);
+    s = signs;
+    for(idx = 0; idx < TAU; idx++){
+      i = ccomp[idx];
+      pos = i + j;
+      wrap = pos >> 8;                        // 1 iff i + j >= N
+      pos &= 0xFF;
+      mask = -(int32_t)((s & 1) ^ wrap);      // 0 or -1
+      c->coeffs[pos] += (t ^ mask) - mask;    // +t or -t
+      s >>= 1;
     }
-
-    signs >>= 1;
   }
 }
 
@@ -282,33 +278,28 @@ void unpack_sk_s2(smallpoly *a, const uint8_t *sk, size_t idx) {
 }
 
 
-// TODO: in the end increase this buffer size as far as possible
-#define POLY_UNIFORM_BUFFERSIZE 3
-void poly_uniform_pointwise_montgomery_polywadd_stack(uint8_t wcomp[3*N], poly *b, const uint8_t seed[SEEDBYTES], uint16_t nonce, shake128incctx *state){
-  int32_t t;
-  uint8_t buf[POLY_UNIFORM_BUFFERSIZE*3];
-  {
-    size_t ctr = 0;
-    stream128_init(state, seed, nonce);
+/* Samples a_ij from SHAKE128(seed, nonce) and accumulates a_ij * b into the 24-bit packed wcomp,
+ * buflen bytes (a positive multiple of 3) of the stream per squeeze. */
+static inline __attribute__((always_inline)) void polywadd_sample(uint8_t wcomp[3*N], const poly *b, const uint8_t seed[SEEDBYTES], uint16_t nonce, shake128incctx *state, uint8_t *buf, unsigned int buflen){
+  unsigned int ctr = 0;
+  stream128_init(state, seed, nonce);
 
-    do {
-      shake128_inc_squeeze(buf, sizeof buf, state);
+  do {
+    shake128_inc_squeeze(buf, buflen, state);
+    ctr = asm_rej_mulacc24(wcomp, b->coeffs, ctr, buf, buflen);
+  } while(ctr < N);
+}
 
-      for(size_t pos=0; pos < sizeof buf && ctr < N; pos += 3){
-        t  = buf[pos];
-        t |= (uint32_t)buf[pos+1] << 8;
-        t |= (uint32_t)buf[pos+2] << 16;
-        t &= 0x7FFFFF;
+/* Verification: 20 candidates per squeeze, which keeps the stack below that of the former challenge sampling. */
+void poly_uniform_pointwise_montgomery_polywadd_stack(uint8_t wcomp[3*N], const poly *b, const uint8_t seed[SEEDBYTES], uint16_t nonce, shake128incctx *state){
+  uint8_t buf[3*20];
+  polywadd_sample(wcomp, b, seed, nonce, state, buf, sizeof buf);
+}
 
-        if(t < Q) {
-          t = montgomery_reduce((int64_t)t * b->coeffs[ctr]);
-          polyw_add_idx(wcomp, t, ctr);
-          ctr++;
-        }
-      }
-    } while(ctr < N);
-
-  }
+/* Signing: one SHAKE128 block (56 candidates) per squeeze. */
+void poly_uniform_pointwise_montgomery_polywadd_block(uint8_t wcomp[3*N], const poly *b, const uint8_t seed[SEEDBYTES], uint16_t nonce, shake128incctx *state){
+  uint8_t buf[SHAKE128_RATE];
+  polywadd_sample(wcomp, b, seed, nonce, state, buf, sizeof buf);
 }
 
 #define POLY_UNIFORM_GAMMA1_BUFFERSIZE 1
@@ -417,25 +408,40 @@ static inline int32_t make_hint_stack(int32_t z, int32_t r){
   return 0;
 }
 
-size_t poly_make_hint_stack(poly *a, poly *t, uint8_t w[768]){
-  int32_t coeff;
-  size_t hints_n = 0;
+/* c = c * a * 2^-32 coefficient-wise, a given in the 24-bit packed form of polyw_pack (canonical). */
+void poly_pointwise_montgomery_polyw(poly *c, const uint8_t buf[3*256]){
+  unsigned int i;
+  for(i = 0; i < N; i++){
+    int32_t a;
+    a  = buf[i*3 + 0];
+    a |= (int32_t)buf[i*3 + 1] << 8;
+    a |= (int32_t)buf[i*3 + 2] << 16;
+    c->coeffs[i] = montgomery_reduce((int64_t)a * c->coeffs[i]);
+  }
+}
+
+/* Computes the hints of row k from c*t0 and the packed w - c*s2 and writes their indices directly into the signature.
+ * hints_written is the running total over the rows. Returns -1 if the total would exceed OMEGA. */
+int poly_make_hint_pack_stack(uint8_t *sig, unsigned int k,
+                              unsigned int *hints_written,
+                              const poly *ct0, const uint8_t w[768]){
+  uint8_t *h_sig = sig + CTILDEBYTES + L*POLYZ_PACKEDBYTES;
   for(size_t i=0;i<N;i++){
-    // unpack coeff from w (contains w - cs2)
-    coeff =  w[i*3 + 0];
+    int32_t coeff =  w[i*3 + 0];
     coeff |= (int32_t)w[i*3 + 1] << 8;
     coeff |= (int32_t)w[i*3 + 2] << 16;
 
-
     // compute w - cs2 + c*t0
-    coeff  = coeff + t->coeffs[i];
-
-    a->coeffs[i] = make_hint_stack(-t->coeffs[i], coeff);
-    if(a->coeffs[i] == 1){
-      hints_n++;
+    coeff += ct0->coeffs[i];
+    if(make_hint_stack(-ct0->coeffs[i], coeff)){
+      if(*hints_written == OMEGA) {
+        return -1;
+      }
+      h_sig[(*hints_written)++] = (uint8_t)i;
     }
   }
-  return hints_n;
+  h_sig[OMEGA + k] = (uint8_t)*hints_written;
+  return 0;
 }
 
 /*************************************************
@@ -648,40 +654,29 @@ void pack_sk_tr(unsigned char sk[CRYPTO_SECRETKEYBYTES],
     }
 }
 
-/*************************************************
-* Name:        challenge
-*
-* Description: Implementation of H. Samples polynomial with TAU nonzero
-*              coefficients in {-1,1} using the output stream of
-*              SHAKE256(seed). Stack optimized.
-*
-* Arguments:   - poly *c: pointer to output polynomial
-*              - const uint8_t mu[]: byte array containing seed of length SEEDBYTES
-**************************************************/
-#define CHALLENGE_STACK_BUF_SIZE 8
-void poly_challenge_stack(poly *c, const uint8_t seed[CTILDEBYTES]) {
+/* Sample the challenge using caller-provided SHAKE state and 68 bytes of scratch
+ * (storage the caller already has and does not use at this point), so that the call needs no SHAKE state
+ * and no buffer of its own. */
+void poly_challenge_extbuf(poly *c, const uint8_t seed[CTILDEBYTES], shake256incctx *state, uint8_t buf[68]) {
   unsigned int i, b, pos;
   uint64_t signs;
-  uint8_t buf[CHALLENGE_STACK_BUF_SIZE];
-  shake256incctx state;
 
-  shake256_inc_init(&state);
-  shake256_inc_absorb(&state, seed, CTILDEBYTES);
-  shake256_inc_finalize(&state);
-  shake256_inc_squeeze(buf, CHALLENGE_STACK_BUF_SIZE, &state);
+  shake256_inc_init(state);
+  shake256_inc_absorb(state, seed, CTILDEBYTES);
+  shake256_inc_finalize(state);
+  shake256_inc_squeeze(buf, 68, state);
+
   signs = 0;
   for(i = 0; i < 8; ++i)
-  {
     signs |= (uint64_t)buf[i] << 8*i;
-  }
   pos = 8;
 
   for(i = 0; i < N; ++i)
     c->coeffs[i] = 0;
   for(i = N-TAU; i < N; ++i) {
     do {
-      if(pos >= CHALLENGE_STACK_BUF_SIZE) {
-        shake256_inc_squeeze(buf, CHALLENGE_STACK_BUF_SIZE, &state);
+      if(pos >= 68) {
+        shake256_inc_squeeze(buf, 68, state);
         pos = 0;
       }
 
