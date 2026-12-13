@@ -7,6 +7,7 @@
 #include "randombytes.h"
 #include "symmetric.h"
 #include "smallpoly.h"
+#include "crypto_declassify.h"
 
 /*************************************************
 * Name:        crypto_sign_keypair
@@ -30,9 +31,14 @@ int crypto_sign_keypair(uint8_t *pk, uint8_t *sk) {
 
   /* Get randomness for rho, rhoprime and key */
   randombytes(seedbuf, SEEDBYTES);
+  crypto_public_output(pk, CRYPTO_PUBLICKEYBYTES);
+  crypto_secret_output(sk, CRYPTO_SECRETKEYBYTES);
+  crypto_abs_classify(seedbuf, SEEDBYTES);
   seedbuf[SEEDBYTES + 0] = K;
   seedbuf[SEEDBYTES + 1] = L;
   shake256(seedbuf, 2 * SEEDBYTES + CRHBYTES, seedbuf, SEEDBYTES + 2);
+  /* rho is public: it is part of the public key. */
+  crypto_declassify(seedbuf, SEEDBYTES);
   rho = seedbuf;
   rhoprime = rho + SEEDBYTES;
   key = rhoprime + CRHBYTES;
@@ -57,10 +63,17 @@ int crypto_sign_keypair(uint8_t *pk, uint8_t *sk) {
   /* Extract t1 and write public key */
   polyveck_caddq(&t1);
   polyveck_power2round(&t1, &t0, &t1);
+  /* t1 is public: it is part of the public key. */
+  crypto_declassify(&t1, sizeof(t1));
   pack_pk(pk, rho, &t1);
 
   /* Compute H(rho, t1) and write secret key */
   shake256(tr, TRBYTES, pk, CRYPTO_PUBLICKEYBYTES);
+  /* key, s1, s2 and t0 are the secret key. */
+  crypto_classify(seedbuf + SEEDBYTES + CRHBYTES, SEEDBYTES);
+  crypto_classify(&s1, sizeof(s1));
+  crypto_classify(&s2, sizeof(s2));
+  crypto_classify(&t0, sizeof(t0));
   pack_sk(sk, rho, tr, key, &t0, &s1, &s2);
 
   return 0;
@@ -100,10 +113,17 @@ int crypto_sign_signature_ctx(uint8_t *sig,
   smallpoly s2_prime[K];
   smallpoly cp_small;
   smallhalfpoly cp_small_prime;
+  /* One packed row of w1, then the challenge; POLYW1_PACKEDBYTES >= CTILDEBYTES. */
+  uint8_t w1c[POLYW1_PACKEDBYTES];
 
   if (ctxlen > 255) {
     return -1;
   }
+
+  crypto_public_output(sig, CRYPTO_BYTES);
+  /* Secret parts of sk: key, s1 and s2. rho and tr are public. */
+  crypto_classify(sk + SEEDBYTES, SEEDBYTES);
+  crypto_classify(sk + 2*SEEDBYTES + TRBYTES, (L + K)*POLYETA_PACKEDBYTES);
 
   rho = seedbuf;
   tr = rho + SEEDBYTES;
@@ -125,6 +145,7 @@ int crypto_sign_signature_ctx(uint8_t *sig,
   shake256_inc_squeeze(mu, CRHBYTES, &state);
 
   randombytes(rnd, RNDBYTES);
+  crypto_classify(rnd, RNDBYTES);
   shake256(rhoprime, CRHBYTES, key, SEEDBYTES + RNDBYTES + CRHBYTES);
 
   /* Expand matrix and transform vectors */
@@ -148,15 +169,22 @@ rej:
   /* Decompose w and call the random oracle */
   polyveck_caddq(&w1);
   polyveck_decompose(&w1, &w0, &w1);
-  polyveck_pack_w1(sig, &w1);
 
   shake256_inc_init(&state);
   shake256_inc_absorb(&state, mu, CRHBYTES);
-  shake256_inc_absorb(&state, sig, K * POLYW1_PACKEDBYTES);
+  /* w1 is secret until z is accepted: it is packed one row at a time
+   * into a local buffer and absorbed, never into sig. */
+  for (unsigned int i = 0; i < K; ++i) {
+    polyw1_pack(w1c, &w1.vec[i]);
+    shake256_inc_absorb(&state, w1c, POLYW1_PACKEDBYTES);
+  }
   shake256_inc_finalize(&state);
-  shake256_inc_squeeze(sig, CTILDEBYTES, &state);
-  poly_challenge(&cp, sig);
-  
+  /* The challenge stays in the local buffer until the signature is accepted. */
+  shake256_inc_squeeze(w1c, CTILDEBYTES, &state);
+  /* The challenge is a hash output, also for an attempt that is rejected. */
+  crypto_declassify(w1c, CTILDEBYTES);
+  poly_challenge(&cp, w1c);
+
   poly_small_ntt_precomp(&cp_small, &cp_small_prime, &cp);
   poly_ntt(&cp);
 
@@ -171,6 +199,8 @@ rej:
 
 
   /* Write signature */
+  /* z passed its norm check: it is independent of the key. */
+  crypto_declassify(&z, sizeof(z));
   pack_sig_z(sig, &z);
   unsigned int hint_n = 0;
   unsigned int hints_written = 0;
@@ -198,9 +228,17 @@ rej:
     if (hint_n > OMEGA) {
       goto rej;
     }
+    /* With z accepted, w - cs2 + ct0 is a function of the signature and the
+     * public key, and so is the hint computed from it. */
+    crypto_declassify(tmp, sizeof(poly));
     pack_sig_h(sig, tmp, i, &hints_written);
   }
   pack_sig_h_zero(sig, &hints_written);
+  for (unsigned int i = 0; i < CTILDEBYTES; ++i) {
+    sig[i] = w1c[i];
+  }
+  /* The accepted signature is public. */
+  crypto_declassify(sig, CRYPTO_BYTES);
   *siglen = CRYPTO_BYTES;
   return 0;
 }
