@@ -1,170 +1,35 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Unlicense
-# Traces the stores a function makes into its output buffers, under QEMU (mps2-an386), and
+# Traces the stores a function makes into its output buffers, under an emulator, and
 # warns about
 #   - a byte of an output buffer that is written more than once (the one-time-write check);
 #   - a stored byte value that is not the final value at that address (the value check), and
 #     whether it is at least a bitwise subset of the final byte (a byte built by two stores).
 # Warnings only: it fails nothing, and for compiled C the stores are the compiler's.
 #
-# How: QEMU runs the test binary with its gdb stub; this script speaks the gdb remote protocol
-# itself (no gdb needed). It breaks at the function's entry, takes each buffer's address from
+# How: the emulator runs the test binary with its gdb stub; this script speaks the gdb remote
+# protocol itself (no gdb needed). It breaks at the function's entry, takes each buffer's address from
 # an argument register and sets a write watchpoint on the buffer. The stub stops before each
-# store and names its address; the script decodes the store instruction for its size, steps
+# store; the instruction set decodes the store for its address and size, the script steps
 # it, and reads the bytes it wrote. At the function's return it reads the final content and
 # checks it against its own copy (the self-check: a store it missed shows there).
 #
 # Usage (repo root):
 #   python3 tracers/writes.py <elf> <function> <name>=<reg>:<len>...
-#       [--calls N] [--port P] [--top K] [--max-stops N]
+#       [--calls N] [--isa NAME] [--port P] [--top K] [--max-stops N]
 #   e.g. ... elf/crypto_sign_ml-dsa-44_m4fstack_test.elf crypto_sign_ctx sig=r0:2420
 #   <len> may be @r1-32: the 32-bit value the function leaves at the pointer in r1, minus 32
 #   (a signature's length from *smlen and the test's 32-byte message), from a first run.
-# Starts and ends its own qemu-system-arm; writes nothing but its standard output.
-import argparse, collections, os, shutil, socket, struct, subprocess, sys, time
+# --isa names the instruction set, a module of tracers/isa/ (default armv7m); it brings the
+#   emulator, the registers and the decoding of a store.
+# Starts and ends its own emulator; writes nothing but its standard output.
+import argparse, collections, os, sys, time
 
-
-def elf_symbols(path):
-    """Function symbols of an ELF32 little-endian file: sorted [(addr, size, name)]."""
-    d = open(path, "rb").read()
-    assert d[:6] == b"\x7fELF\x01\x01", "not an ELF32 little-endian file"
-    shoff, = struct.unpack_from("<I", d, 0x20)
-    shentsize, shnum = struct.unpack_from("<HH", d, 0x2E)
-    secs = [struct.unpack_from("<10I", d, shoff + i * shentsize) for i in range(shnum)]
-    out = []
-    for s in secs:
-        if s[1] != 2:  # SHT_SYMTAB
-            continue
-        stroff = secs[s[6]][4]
-        for o in range(s[4], s[4] + s[5], 16):
-            name, value, size, info, _, _ = struct.unpack_from("<IIIBBH", d, o)
-            if info & 0xF == 2:  # STT_FUNC
-                end = d.index(b"\0", stroff + name)
-                out.append((value & ~1, size, d[stroff + name:end].decode()))
-    return sorted(set(out))
-
-
-def store(h1, h2, r):
-    """(address, bytes) written by the Thumb store instruction with halfwords h1, h2 and the
-    registers r before it runs; None if the instruction is not a store this decoder knows."""
-    pop = lambda x: bin(x).count("1")
-    M = 0xFFFFFFFF
-    if h1 < 0xE800:  # 16-bit encodings
-        rn, rm, imm5 = r[(h1 >> 3) & 7], r[(h1 >> 6) & 7], (h1 >> 6) & 31
-        if h1 & 0xFE00 == 0x5000:
-            return (rn + rm) & M, 4  # STR [Rn, Rm]
-        if h1 & 0xFE00 == 0x5200:
-            return (rn + rm) & M, 2  # STRH [Rn, Rm]
-        if h1 & 0xFE00 == 0x5400:
-            return (rn + rm) & M, 1  # STRB [Rn, Rm]
-        if h1 & 0xF800 == 0x6000:
-            return (rn + 4 * imm5) & M, 4  # STR [Rn, #imm]
-        if h1 & 0xF800 == 0x7000:
-            return (rn + imm5) & M, 1  # STRB [Rn, #imm]
-        if h1 & 0xF800 == 0x8000:
-            return (rn + 2 * imm5) & M, 2  # STRH [Rn, #imm]
-        if h1 & 0xF800 == 0x9000:
-            return (r[13] + 4 * (h1 & 0xFF)) & M, 4  # STR [SP, #imm]
-        if h1 & 0xFE00 == 0xB400:
-            k = 4 * pop(h1 & 0x1FF)
-            return (r[13] - k) & M, k  # PUSH
-        if h1 & 0xF800 == 0xC000:
-            return r[(h1 >> 8) & 7], 4 * pop(h1 & 0xFF)  # STMIA
-        return None
-    rn = r[h1 & 0xF]
-    if h1 & 0xFF10 == 0xF800 and (h1 >> 5) & 3 < 3:  # STRB, STRH, STR
-        size = 1 << ((h1 >> 5) & 3)
-        if h1 & 0x80:
-            return (rn + (h2 & 0xFFF)) & M, size  # [Rn, #imm12]
-        if h2 & 0x800:
-            off = (h2 & 0xFF) if h2 & 0x200 else -(h2 & 0xFF)
-            return (rn + off if h2 & 0x400 else rn) & M, size  # imm8, pre- or post-indexed
-        if h2 & 0xFC0 == 0:
-            return (rn + (r[h2 & 0xF] << ((h2 >> 4) & 3))) & M, size  # [Rn, Rm, LSL #n]
-        return None
-    if h1 & 0xFE50 == 0xE840 and h1 & 0x0120:  # STRD
-        off = 4 * (h2 & 0xFF) if h1 & 0x80 else -4 * (h2 & 0xFF)
-        return (rn + off if h1 & 0x100 else rn) & M, 8
-    if h1 & 0xFE50 == 0xE800 and (h1 >> 7) & 3 in (1, 2):  # STM, STMDB, PUSH
-        k = 4 * pop(h2 & 0x5FFF)
-        return (rn if (h1 >> 7) & 3 == 1 else rn - k) & M, k
-    if h2 & 0x0E00 == 0x0A00:
-        if h1 & 0xFF30 == 0xED00:  # VSTR
-            off = 4 * (h2 & 0xFF) if h1 & 0x80 else -4 * (h2 & 0xFF)
-            return (rn + off) & M, 8 if h2 & 0x100 else 4
-        if h1 & 0xFE10 == 0xEC00:  # VSTM, VPUSH
-            k = 4 * (h2 & 0xFF)
-            return (rn - k if h1 & 0x100 else rn) & M, k
-    return None
-
-
-class Rsp:
-    """A minimal client of the gdb remote serial protocol."""
-
-    def __init__(self, port, timeout=600):
-        for _ in range(100):
-            try:
-                self.s = socket.create_connection(("127.0.0.1", port))
-                break
-            except OSError:
-                time.sleep(0.05)
-        else:
-            sys.exit("no connection to the gdb stub")
-        self.s.settimeout(timeout)
-        self.s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        self.buf = bytearray()
-
-    def _byte(self):
-        if not self.buf:
-            chunk = self.s.recv(65536)
-            if not chunk:
-                sys.exit("the gdb stub closed the connection")
-            self.buf.extend(chunk)
-        b = self.buf[0]
-        del self.buf[0]
-        return b
-
-    def cmd(self, data):
-        self.s.sendall(b"$" + data + b"#" + b"%02x" % (sum(data) & 0xFF))
-        while self._byte() != ord("$"):
-            pass
-        raw = bytearray()
-        while True:
-            b = self._byte()
-            if b == ord("#"):
-                break
-            raw.append(b)
-        self._byte(), self._byte()
-        self.s.sendall(b"+")
-        out, i = bytearray(), 0
-        while i < len(raw):  # run-length decoding
-            if raw[i] == ord("*"):
-                out.extend(bytes([out[-1]]) * (raw[i + 1] - 29))
-                i += 2
-            else:
-                out.append(raw[i])
-                i += 1
-        return bytes(out)
-
-    def ok(self, data):
-        r = self.cmd(data)
-        if r != b"OK":
-            sys.exit(f"{data.decode()}: the stub answered {r!r}")
-
-    def regs(self):
-        r = self.cmd(b"g")
-        return [int.from_bytes(bytes.fromhex(r[i * 8:i * 8 + 8].decode()), "little")
-                for i in range(16)]
-
-    def mem(self, addr, n):
-        out = bytearray()
-        while len(out) < n:
-            k = min(1024, n - len(out))
-            r = self.cmd(b"m%x,%x" % (addr + len(out), k))
-            if r[:1] == b"E" and len(r) == 3:
-                sys.exit(f"memory read at {addr + len(out):#x}: {r!r}")
-            out.extend(bytes.fromhex(r.decode()))
-        return out
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import gdbstub  # noqa: E402
+import isa as isas  # noqa: E402
+from gdbstub import elf_symbols  # noqa: E402,F401  (sweep.py imports it from here)
 
 
 def main():
@@ -173,41 +38,38 @@ def main():
     ap.add_argument("function")
     ap.add_argument("regions", nargs="+", help="<name>=<reg>:<len>, e.g. sig=r0:2420")
     ap.add_argument("--calls", type=int, default=1)
+    ap.add_argument("--isa", default=isas.DEFAULT)
     ap.add_argument("--port", type=int, default=47123)
     ap.add_argument("--top", type=int, default=8)
     ap.add_argument("--max-stops", type=int, default=0, help="end a call's trace early")
     a = ap.parse_args()
+    isa = isas.load(a.isa)
 
-    syms = elf_symbols(a.elf)
-    entry = [s for s in syms if s[2] == a.function]
-    if not entry:
+    sym = gdbstub.Symbols(a.elf, isa)
+    if a.function not in sym.addr:
         sys.exit(f"{a.elf}: no function symbol {a.function}")
-    func = entry[0][0]
+    func = sym.addr[a.function]
+    where, lines = sym.at, sym.lines
 
     def start():
-        return subprocess.Popen(
-            ["qemu-system-arm", "-M", "mps2-an386", "-nographic", "-semihosting", "-kernel",
-             a.elf, "-S", "-gdb", f"tcp:127.0.0.1:{a.port}"],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return gdbstub.start(isa, a.elf, a.port)
 
     def probe(reg, minus):
-        """The 32-bit value the function leaves at the pointer in <reg>, minus <minus>: a first
+        """The word the function leaves at the pointer in <reg>, minus <minus>: a first
         run of the same binary, whose randombytes is not random, so the traced run repeats it."""
         q = start()
         try:
-            p = Rsp(a.port)
+            p = gdbstub.Rsp(a.port)
             p.cmd(b"?")
-            p.ok(b"Z1,%x,2" % func)
+            p.breakpoint(isa, func)
             p.cmd(b"c")
-            r = p.regs()
-            p.ok(b"z1,%x,2" % func)
-            p.ok(b"Z1,%x,2" % (r[14] & ~1))
+            r = isa.regs(p)
+            p.breakpoint(isa, func, False)
+            p.breakpoint(isa, isa.return_address(r))
             p.cmd(b"c")
-            return int.from_bytes(p.mem(r[reg], 4), "little") - minus
+            return int.from_bytes(p.mem(isa.reg(r, reg), isa.word), "little") - minus
         finally:
-            q.kill()
-            q.wait()
-            time.sleep(0.2)
+            gdbstub.stop(q)
 
     specs = []
     for r in a.regions:
@@ -215,28 +77,10 @@ def main():
         reg, length = rest.split(":")
         if length[0] == "@":
             preg, minus = length[1:].split("-")
-            length = probe(int(preg[1:]), int(minus))
+            length = probe(preg, int(minus))
             if not 0 < length < 1 << 20:
                 sys.exit(f"{name}: probed length {length}")
-        specs.append((name, int(reg[1:]), int(length)))
-
-    def where(pc):
-        best = None
-        for addr, size, name in syms:
-            if addr <= pc:
-                best = (addr, name)
-            else:
-                break
-        return f"{best[1]}+{pc - best[0]:#x}" if best else "?"
-
-    def lines(pcs):
-        tool = shutil.which("arm-none-eabi-addr2line")
-        if not tool or not pcs:
-            return {}
-        out = subprocess.run([tool, "-e", a.elf] + [hex(p) for p in pcs],
-                             capture_output=True, text=True).stdout.splitlines()
-        return {p: os.path.relpath(l.split(" ")[0]) if l[:1] == "/" else l
-                for p, l in zip(pcs, out)}
+        specs.append((name, reg, int(length)))
 
     def table(title, stores, top):
         """Stores [(pc, offset)] grouped by program counter, most frequent first."""
@@ -255,23 +99,21 @@ def main():
         c = collections.Counter(where(pc).split("+")[0] for pc, _ in stores)
         return ",".join(f"{k}:{v}" for k, v in c.most_common(5)) or "-"
 
-    version = subprocess.run(["qemu-system-arm", "--version"], capture_output=True,
-                             text=True).stdout.splitlines()[0]
-    print(f"{a.elf}, {a.function}, {version}")
+    print(f"{a.elf}, {a.function}, {gdbstub.emulator_version(isa)}")
     qemu = start()
     try:
-        g = Rsp(a.port)
+        g = gdbstub.Rsp(a.port)
         g.cmd(b"?")
         for call in range(1, a.calls + 1):
-            g.ok(b"Z1,%x,2" % func)
+            g.breakpoint(isa, func)
             g.cmd(b"c")
-            r = g.regs()
-            if r[15] & ~1 != func:
-                sys.exit(f"call {call}: stopped at {r[15]:#x}, not at {a.function}")
-            g.ok(b"z1,%x,2" % func)
-            ret = r[14] & ~1
-            g.ok(b"Z1,%x,2" % ret)
-            regions = [(name, r[reg], length) for name, reg, length in specs]
+            r = isa.regs(g)
+            if isa.pc(r) != func:
+                sys.exit(f"call {call}: stopped at {isa.pc(r):#x}, not at {a.function}")
+            g.breakpoint(isa, func, False)
+            ret = isa.return_address(r)
+            g.breakpoint(isa, ret)
+            regions = [(name, isa.reg(r, reg), length) for name, reg, length in specs]
             shadow = {name: g.mem(base, n) for name, base, n in regions}
             # per region: every byte store in order, (pc, offset, value stored)
             events = {name: [] for name, _, _ in regions}
@@ -279,7 +121,7 @@ def main():
 
             def watch(on):
                 for _, base, n in regions:
-                    g.ok((b"Z2,%x,%x" if on else b"z2,%x,%x") % (base, n))
+                    g.watch(base, n, on)
 
             watch(True)
             stops = 0
@@ -289,8 +131,8 @@ def main():
             t0 = time.time()
             while True:
                 g.cmd(b"c")
-                r = g.regs()
-                pc = r[15] & ~1
+                r = isa.regs(g)
+                pc = isa.pc(r)
                 if pc == ret:
                     break
                 stops += 1
@@ -302,8 +144,8 @@ def main():
                     break
                 # the stub's stop reply names the watchpoint, not the store's address, so the
                 # address and the size are decoded from the instruction and the registers
-                h1, h2 = struct.unpack("<HH", g.mem(pc, 4))
-                size = store(h1, h2, r)
+                code = bytes(g.mem(pc, isa.code_bytes))
+                size = isa.store_at(code, r)
                 watch(False)  # with the watchpoint set, a step stops at the same store again
                 g.cmd(b"s")
                 watch(True)
@@ -323,16 +165,16 @@ def main():
                                 events[name].append((pc, off, now[off]))
                         shadow[name] = now
                 if size is None:
-                    unknown[(pc, h1, h2)] += 1
-                if g.regs()[15] & ~1 == ret:
+                    unknown[(pc, code.hex())] += 1
+                if isa.pc(isa.regs(g)) == ret:
                     break
             watch(False)
-            g.ok(b"z1,%x,2" % ret)
+            g.breakpoint(isa, ret, False)
 
             print(f"== call {call} of {a.function}: {stops} store instructions into the "
                   f"buffers, {time.time() - t0:.0f} s")
-            for (pc, h1, h2), c in unknown.most_common(5):
-                print(f"  WARNING: store instruction {h1:04x} {h2:04x} at {pc:#x} {where(pc)} is "
+            for (pc, code), c in unknown.most_common(5):
+                print(f"  WARNING: store instruction {code} at {pc:#x} {where(pc)} is "
                       f"not decoded ({c} stops): only its changes of value are counted")
             for name, base, n in regions:
                 final = g.mem(base, n)
@@ -371,8 +213,7 @@ def main():
                     len(packer), len(bad), len(notsub), len(dirty),
                     sum(unknown.values()), funcs(rewrites), funcs(notsub)])))
     finally:
-        qemu.kill()
-        qemu.wait()
+        gdbstub.stop(qemu)
 
 
 if __name__ == "__main__":

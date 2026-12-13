@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Unlicense
 # Runs writes.py over the signing function of every implementation of the given signature
-# schemes that builds for mps2-an386, and tabulates the stores of non-final values into the
+# schemes that builds for the instruction set's platform, and tabulates the stores of non-final values into the
 # signature. One line per implementation in tracers/out/sweep.tsv, the full trace output in
 # tracers/out/logs/. Builds with the tree's make; report only.
 #
-# Usage (repo root): python3 tracers/sweep.py [--jobs N] [--timeout S]
+# Usage (repo root): python3 tracers/sweep.py [--jobs N] [--timeout S] [--isa NAME]
 #                    [<scheme dir>...]
 #   a scheme dir is e.g. crypto_sign/ml-dsa-44; without any, one parameter set per family.
 import argparse, concurrent.futures, os, signal, subprocess, sys, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from writes import elf_symbols
+from gdbstub import elf_symbols  # noqa: E402
+import isa as isas  # noqa: E402
 
 DEFAULT = """
 crypto_sign/aimer128f crypto_sign/cross-rsdp-1-fast crypto_sign/cross-rsdpg-1-small
@@ -33,7 +34,9 @@ ap = argparse.ArgumentParser()
 ap.add_argument("schemes", nargs="*")
 ap.add_argument("--jobs", type=int, default=4)
 ap.add_argument("--timeout", type=int, default=900)
+ap.add_argument("--isa", default=isas.DEFAULT)
 a = ap.parse_args()
+isa = isas.load(a.isa)
 
 impls = []
 for s in a.schemes or DEFAULT:
@@ -64,7 +67,7 @@ def run(job):
             print(line, flush=True)
 
     with make_lock:  # one make at a time: the builds share obj/
-        b = subprocess.run(["make", "PLATFORM=mps2-an386", elf], capture_output=True, text=True)
+        b = subprocess.run(["make", f"PLATFORM={isa.platform}", elf], capture_output=True, text=True)
     if b.returncode or not os.path.exists(elf):
         return done("no build", [b.stderr.strip().splitlines()[-1][:120] if b.stderr.strip() else ""])
     names = [n for _, _, n in elf_symbols(elf)]
@@ -74,7 +77,8 @@ def run(job):
         return done("no crypto_sign symbol")
     log = open(f"{HERE}/out/logs/{name}.log", "w")
     p = subprocess.Popen(
-        [sys.executable, f"{HERE}/writes.py", elf, func, "sig=r0:@r1-32", "--port", str(47200 + k)],
+        [sys.executable, f"{HERE}/writes.py", elf, func, "sig=r0:@r1-32", "--isa", a.isa,
+         "--port", str(47200 + k)],
         stdout=log, stderr=subprocess.DEVNULL, start_new_session=True)
     try:
         p.wait(timeout=a.timeout)

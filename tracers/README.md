@@ -14,7 +14,8 @@ they fail no build and no test.
 ## Requirements
 
 - `qemu-system-arm` and the Arm GNU toolchain, as for the `mps2-an386` platform.
-- For `labels.py` also the capstone Python package (`pip install capstone`).
+- For `labels.py` also the capstone Python package (`pip install capstone`), which
+  `isa/armv7m.py` uses to disassemble.
 
 Both tools talk to QEMU's gdb stub over a socket and need no gdb.
 
@@ -144,3 +145,32 @@ the strictest label of the stored registers.
 - Only the code the traced call executes is checked.
 - Only declared outputs are checked: memory that is not an output, such as the stack after
   the call returns, is not.
+
+## Structure, and adding an instruction set
+
+| File | What it holds |
+|---|---|
+| `labels.py` | the labels, the two rules and the report; no instruction set |
+| `writes.py` | the write counting and the report; no instruction set |
+| `sweep.py` | runs `writes.py` over the signature schemes |
+| `gdbstub.py` | the ELF symbols, the client of the gdb remote protocol, the start of the emulator |
+| `isa/__init__.py` | the interface an instruction set implements, and `load(name)` |
+| `isa/armv7m.py` | Armv7-M as QEMU's `mps2-an386` runs it |
+
+Each tool takes `--isa NAME` and loads `tracers/isa/NAME.py`; the default is `armv7m`.
+
+An instruction set module defines one object, `ISA`. `isa/__init__.py` lists every
+attribute and method; in short it provides:
+
+- the platform: the pqm4 `PLATFORM`, the emulator's command line, the toolchain's
+  `addr2line`;
+- the registers and the calling convention: the program counter, the return address and the
+  arguments at a function's entry;
+- for `writes.py`: `store_at`, the address and size of a store instruction;
+- for `labels.py`: `decode` and `effects`, which turn one instruction into a list of
+  effects on labels. There are four effects: `set` and `or` on label slots, `store` on
+  memory, and `check`, the module's own test of an address it computed.
+
+The lines under "How labels propagate" that speak of address registers, the flags and IT
+blocks are choices of `isa/armv7m.py`; another instruction set makes its own and states
+them in its module.
