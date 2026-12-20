@@ -94,48 +94,99 @@ int crypto_sign_open(unsigned char *m, size_t *mlen,
 
 
 ## Running tests and benchmarks
-The build system compiles six binaries for each implementation which can be used to test and benchmark the schemes. For example, for the `m4fspeed` implementation of [ML-KEM-768](https://pq-crystals.org/kyber/) the following binaries are assembled: 
- - `bin/crypto_kem_ml-kem-768_m4fspeed_test.bin` tests if the scheme works as expected. For KEMs this tests if Alice and Bob derive the same shared key and for signature schemes it tests if a generated signature can be verified correctly. Several failure cases are also checked, see [mupq/crypto_kem/test.c](https://github.com/mupq/mupq/blob/master/crypto_kem/test.c) and [mupq/crypto_sign/test.c](https://github.com/mupq/mupq/blob/master/crypto_sign/test.c) for details.
- - `bin/crypto_kem_ml-kem-768_m4fspeed_speed.bin` measures the runtime of `crypto_kem_keypair`, `crypto_kem_enc`, and `crypto_kem_dec` for KEMs and `crypto_sign_keypair`, `crypto_sign`, and `crypto_sign_open` for signatures. See [mupq/crypto_kem/speed.c](https://github.com/mupq/mupq/blob/master/crypto_kem/speed.c) and [mupq/crypto_sign/speed.c](https://github.com/mupq/mupq/blob/master/crypto_sign/speed.c).
- - `bin/crypto_kem_ml-kem-768_m4fspeed_hashing.bin` measures the cycles spent in SHA-2, SHA-3, and AES of `crypto_kem_keypair`, `crypto_kem_enc`, and `crypto_kem_dec` for KEMs and `crypto_sign_keypair`, `crypto_sign`, and `crypto_sign_open` for signatures. See [mupq/crypto_kem/hashing.c](https://github.com/mupq/mupq/blob/master/crypto_kem/hashing.c) and [mupq/crypto_sign/hashing.c](https://github.com/mupq/mupq/blob/master/crypto_sign/hashing.c).
- - `bin/crypto_kem_ml-kem-768_m4fspeed_stack.bin` measures the stack consumption of each of the procedures involved. The memory allocated outside of the procedures (e.g., public keys, private keys, ciphertexts, signatures) is not included. See [mupq/crypto_kem/stack.c](https://github.com/mupq/mupq/blob/master/crypto_kem/stack.c) and [mupq/crypto_sign/stack.c](https://github.com/mupq/mupq/blob/master/crypto_sign/stack.c).
- - `bin/crypto_kem_ml-kem-768_m4fspeed_testvectors.bin` uses a deterministic random number generator to generate testvectors for the implementation. These can be used to cross-check different implemenatations of the same scheme. See [mupq/crypto_kem/testvectors.c](https://github.com/mupq/mupq/blob/master/crypto_kem/testvectors.c) and [mupq/crypto_sign/testvectors.c](https://github.com/mupq/mupq/blob/master/crypto_sign/testvectors.c).
-- `bin-host/crypto_kem_ml-kem-768_m4fspeed_testvectors` uses the same deterministic random number generator to create the testvectors on your host. See [mupq/crypto_kem/testvectors-host.c](https://github.com/mupq/mupq/blob/master/crypto_kem/testvectors-host.c) and [mupq/crypto_sign/testvectors-host.c](https://github.com/mupq/mupq/blob/master/crypto_sign/testvectors-host.c).
-- An `elf` file for each binary is generated in the `elf/` folder if desired.
 
-The `elf` files or binaries can be flashed to your board using an appropriate
-tool. For example, the `stm32f4discovery` platform uses `st-flash`, e.g., `st-flash write bin/crypto_kem_ml-kem-768_m4fspeed_test.bin 0x8000000`. To receive the output, run `python3 hostside/host_unidirectional.py`. 
+### Scripts
+The **pqm4** framework automates testing and benchmarking for all schemes using Python3 scripts:
+- `python3 test.py`: flashes all test binaries to the boards and checks that no errors occur.
+- `python3 testvectors.py`: flashes all testvector binaries to the boards and writes the
+  testvectors to `testvectors/`. Additionally, it executes the reference implementations on
+  your host machine. Afterwards, it checks the testvectors of different implementations of
+  the same scheme for consistency.
+- `python3 benchmarks.py`: flashes the stack, speed and hashing binaries, measures the code
+  size, and writes the results to `benchmarks/stack/`, `benchmarks/speed/`,
+  `benchmarks/hashing/` and `benchmarks/size/`. You may want to execute this several times
+  for certain schemes for which the execution time varies significantly.
+- `python3 build_everything.py`: builds all binaries without flashing them.
+- `python3 convert_benchmarks.py md` or `python3 convert_benchmarks.py csv`: converts the
+  results in `benchmarks/` to a markdown table or to csv.
+- Without a board: `-p mps2-an386` runs the binaries in QEMU, e.g.,
+  `python3 test.py -p mps2-an386 ml-kem-768`. Tests, testvectors, stack usage and code size
+  can be obtained this way; cycle counts from QEMU are meaningless, so pass `--nospeed` and
+  `--nohashing` to `benchmarks.py`.
 
-If you target the `mps2-an386` platform, you can also run the `elf` file using
-the QEMU ARM emulator:
-```
-qemu-system-arm -M mps2-an386 -nographic -semihosting -kernel elf/crypto_kem_ml-kem-512_m4fspeed_test.elf
-```
-The emulator should exit automatically when the test / benchmark completes. If
-you run into an error, you can exit QEMU pressing CTRL+A and then X.
+### Options
+`test.py`, `testvectors.py`, `benchmarks.py` and `build_everything.py` take the same options;
+`convert_benchmarks.py` takes only `md` or `csv`.
+- Platform and port:
+  - `--platform <platformname>` or `-p <platformname>`: Sets the target platform, one of the
+    following (described in [docs/setup.md](docs/setup.md)):
+    - `stm32f4discovery` (default of the scripts),
+    - `nucleo-l4r5zi` (default board for measurements),
+    - `nucleo-l476rg`,
+    - `cw308t-stm32f3`,
+    - `cw308t-stm32f415`,
+    - `mps2-an386` (QEMU).
+  - `--uart <path>` or `-u <path>`: Sets the serial port of the board (default `/dev/ttyUSB0`).
+  - `--itm`: Read the output over ITM/SWO with OpenOCD instead of the UART (`stm32f4discovery` only).
+- Build; if you change any of these values, you'll need to run `make clean` (the build
+  system will remind you):
+  - `--opt {speed,size,debug}` or `-o {speed,size,debug}`: Sets optimization flags for compilation (default `speed`).
+  - `--lto` or `-l`: Use link-time optimization during compilation.
+  - `--no-aio`: Compile the source files of an implementation separately instead of as one translation unit.
+- Benchmarks:
+  - `--iterations <n>` or `-i <n>`: Sets the number of iterations for benchmarks (default 1); `test.py` always runs 30. A change needs `make clean` as well.
+  - `--nostack`, `--nospeed`, `--nohashing`, `--nosize`: each skips one of the four measurements of `benchmarks.py`.
+- Selection:
+  - A list of schemes includes only these, e.g., `python3 test.py ml-kem-768 slh-dsa-shake-128f`.
+  - `--exclude` with a list of schemes excludes these, e.g., `python3 test.py --exclude bikel1`.
 
-The **pqm4** framework automates testing and benchmarking for all schemes using Python3 scripts: 
-- `python3 test.py`: flashes all test binaries to the boards and checks that no errors occur. 
-- `python3 testvectors.py`: flashes all testvector binaries to the boards and writes the testvectors to `testvectors/`. Additionally, it executes the reference implementations on your host machine. Afterwards, it checks the testvectors of different implementations of the same scheme for consistency. 
-- `python3 benchmarks.py`: flashes the stack, speed and hashing binaries, measures the code size, and writes the results to `benchmarks/stack/`, `benchmarks/speed/`, `benchmarks/hashing/` and `benchmarks/size/`. `--nostack`, `--nospeed`, `--nohashing` and `--nosize` each skip one of the four. You may want to execute this several times for certain schemes for which the execution time varies significantly.
+### Binaries
+The build system compiles six binaries for each implementation:
+- `test`: tests if the scheme works as expected. For KEMs this tests if Alice and Bob derive
+  the same shared key and for signature schemes it tests if a generated signature can be
+  verified correctly. Several failure cases are also checked, see
+  [mupq/crypto_kem/test.c](https://github.com/mupq/mupq/blob/master/crypto_kem/test.c) and
+  [mupq/crypto_sign/test.c](https://github.com/mupq/mupq/blob/master/crypto_sign/test.c) for details.
+- `speed`: measures the runtime of `crypto_kem_keypair`, `crypto_kem_enc`, and
+  `crypto_kem_dec` for KEMs and `crypto_sign_keypair`, `crypto_sign`, and `crypto_sign_open`
+  for signatures. See
+  [mupq/crypto_kem/speed.c](https://github.com/mupq/mupq/blob/master/crypto_kem/speed.c) and
+  [mupq/crypto_sign/speed.c](https://github.com/mupq/mupq/blob/master/crypto_sign/speed.c).
+- `hashing`: measures the cycles spent in SHA-2, SHA-3, and AES of the same functions. See
+  [mupq/crypto_kem/hashing.c](https://github.com/mupq/mupq/blob/master/crypto_kem/hashing.c) and
+  [mupq/crypto_sign/hashing.c](https://github.com/mupq/mupq/blob/master/crypto_sign/hashing.c).
+- `stack`: measures the stack consumption of each of the procedures involved. The memory
+  allocated outside of the procedures (e.g., public keys, private keys, ciphertexts,
+  signatures) is not included. See
+  [mupq/crypto_kem/stack.c](https://github.com/mupq/mupq/blob/master/crypto_kem/stack.c) and
+  [mupq/crypto_sign/stack.c](https://github.com/mupq/mupq/blob/master/crypto_sign/stack.c).
+- `testvectors`: uses a deterministic random number generator to generate testvectors for
+  the implementation. These can be used to cross-check different implementations of the same
+  scheme. See
+  [mupq/crypto_kem/testvectors.c](https://github.com/mupq/mupq/blob/master/crypto_kem/testvectors.c) and
+  [mupq/crypto_sign/testvectors.c](https://github.com/mupq/mupq/blob/master/crypto_sign/testvectors.c).
+- `testvectors` on the host: uses the same deterministic random number generator to create
+  the testvectors on your host. See
+  [mupq/crypto_kem/testvectors-host.c](https://github.com/mupq/mupq/blob/master/crypto_kem/testvectors-host.c) and
+  [mupq/crypto_sign/testvectors-host.c](https://github.com/mupq/mupq/blob/master/crypto_sign/testvectors-host.c).
+- Paths, for the `m4fspeed` implementation of [ML-KEM-768](https://pq-crystals.org/kyber/):
+  - `bin/crypto_kem_ml-kem-768_m4fspeed_test.bin`, and likewise for `speed`, `hashing`,
+    `stack` and `testvectors`;
+  - `bin-host/crypto_kem_ml-kem-768_m4fspeed_testvectors` for the host;
+  - an `elf` file for each binary is generated in the `elf/` folder if desired.
 
-The scripts take a number of command line arguments, which you'll need to adapt:
-- `--platform <platformname>` or `-p <platformname>`: Sets the target platform (default `stm32f4discovery`).
-- `--opt {speed,size,debug}` or `-o {speed,size,debug}`: Sets optimization flags for compilation (default `speed`).
-- `--lto` or `-l`: Use link-time optimization during compilation.
-- `--no-aio`: Compile the source files of an implementation separately instead of as one translation unit.
-- `--itm`: Read the output over ITM/SWO with OpenOCD instead of the UART (`stm32f4discovery` only).
-- `--uart <path>` or `-u <path>`: Sets the serial port of the board (default `/dev/ttyUSB0`).
-- `--iterations <n>` or `-i <n>`: Sets the number of iterations for benchmarks (default 1).
-
-If you change any of these values, you'll need to run `make clean` (the build
-system will remind you).
-
-In case you don't want to include all schemes, pass a list of schemes you want to include to any of the scripts, e.g., `python3 test.py ml-kem-768 slh-dsa-shake-128f`. 
-In case you want to exclude certain schemes pass `--exclude`, e.g., `python3 test.py --exclude bikel1`.
-
-The benchmark results (in `benchmarks/`) created by 
-`python3 benchmarks.py` can be automatically converted to a markdown table using `python3 convert_benchmarks.py md` or to csv using `python3 convert_benchmarks.py csv`.
+### Running a binary by hand
+- On a board: the `elf` files or binaries can be flashed using an appropriate tool. For
+  example, the `stm32f4discovery` platform uses `st-flash`, e.g.,
+  `st-flash write bin/crypto_kem_ml-kem-768_m4fspeed_test.bin 0x8000000`. To receive the
+  output, run `python3 hostside/host_unidirectional.py`.
+- On QEMU: if you target the `mps2-an386` platform, you can also run the `elf` file using
+  the QEMU ARM emulator:
+  ```
+  qemu-system-arm -M mps2-an386 -nographic -semihosting -kernel elf/crypto_kem_ml-kem-512_m4fspeed_test.elf
+  ```
+  The emulator should exit automatically when the test / benchmark completes. If
+  you run into an error, you can exit QEMU pressing CTRL+A and then X.
 
 ## Benchmarks
 - Results:
