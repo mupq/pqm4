@@ -237,7 +237,9 @@ open an issue such that we can help you find it.
 Different parts of **pqm4** have different licenses. 
 Each subdirectory containing implementations contains a LICENSE or COPYING file stating 
 under what license that specific implementation is released. 
-The files in common contain licensing information at the top of the file.
+The files in common contain licensing information at the top of the file (and 
+are currently either public domain or MIT). 
+Clarifying the licenses of the files in common is work in progress.
 
 All other code in this repository is dual-licensed under [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) and under the conditions of [CC0](https://creativecommons.org/publicdomain/zero/1.0/).
 
