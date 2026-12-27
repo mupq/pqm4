@@ -2,7 +2,6 @@
 import argparse
 
 from mupq import mupq
-from mupq import platforms
 
 
 def parse_arguments():
@@ -35,29 +34,35 @@ def parse_arguments():
     return parser.parse_known_args()
 
 
-def get_platform(args):
-    platform = None
-    bin_type = 'bin'
+def get_settings(args):
+    """Get build settings without opening a connection to the board."""
     if args.itm and args.platform != 'stm32f4discovery':
         raise NotImplementedError("--itm is supported on the stm32f4discovery only")
+    if args.platform not in M4Settings.platform_memory:
+        raise NotImplementedError("Unsupported Platform")
+    bin_type = 'hex' if args.platform in ('nucleo-l4r5zi', 'cw308t-stm32f3', 'cw308t-stm32f415') else 'bin'
+    settings = M4Settings(args.platform, args.opt, args.lto, not args.no_aio, args.iterations, bin_type)
+    # Retained make variables keep their last value unless given, so always pass it
+    settings.makeflags += [f"SERIAL_ITM={'1' if args.itm else ''}"]
+    return settings
+
+
+def get_platform(args):
+    from mupq import platforms
+
+    settings = get_settings(args)
     if args.itm:
         platform = platforms.OpenOCDITM("board/stm32f4discovery.cfg", "stm32f4x.tpiu")
     elif args.platform in ['stm32f4discovery', 'nucleo-l476rg']:
         platform = platforms.StLink(args.uart)
     elif args.platform == "nucleo-l4r5zi":
-        bin_type = 'hex'
         platform = platforms.OpenOCD("st_nucleo_l4r5.cfg", args.uart)
     elif args.platform in ["cw308t-stm32f3", "cw308t-stm32f415"]:
-        bin_type = 'hex'
         platform = platforms.ChipWhisperer()
     elif args.platform == 'mps2-an386':
-        bin_type = 'bin'
         platform = platforms.Qemu('qemu-system-arm', 'mps2-an386')
     else:
         raise NotImplementedError("Unsupported Platform")
-    settings = M4Settings(args.platform, args.opt, args.lto, not args.no_aio, args.iterations, bin_type)
-    # Retained make variables keep their last value unless given, so always pass it
-    settings.makeflags += [f"SERIAL_ITM={'1' if args.itm else ''}"]
     return platform, settings
 
 
