@@ -106,7 +106,7 @@ The **pqm4** framework automates testing and benchmarking for all schemes using 
   size, and writes the results to `benchmarks/stack/`, `benchmarks/speed/`,
   `benchmarks/hashing/` and `benchmarks/size/`. You may want to execute this several times
   for certain schemes for which the execution time varies significantly.
-- `python3 build_everything.py`: builds all binaries without flashing them.
+- `python3 build_everything.py`: builds the target binaries without a connected board.
 - `python3 convert_benchmarks.py md` or `python3 convert_benchmarks.py csv`: converts the
   results in `benchmarks/` to a markdown table or to csv.
 - Without a board: `-p mps2-an386` runs the binaries in QEMU, e.g.,
@@ -128,13 +128,14 @@ The **pqm4** framework automates testing and benchmarking for all schemes using 
     - `mps2-an386` (QEMU).
   - `--uart <path>` or `-u <path>`: Sets the serial port of the board (default `/dev/ttyUSB0`).
   - `--itm`: Read the output over ITM/SWO with OpenOCD instead of the UART (`stm32f4discovery` only).
-- Build; if you change any of these values, you'll need to run `make clean` (the build
-  system will remind you):
+- Build:
   - `--opt {speed,size,debug}` or `-o {speed,size,debug}`: Sets optimization flags for compilation (default `speed`).
+    When switching away from `size` or `debug`, run `make clean` to clear retained flags.
+    Save your results first, as this deletes `benchmarks/` and `testvectors/`.
   - `--lto` or `-l`: Use link-time optimization during compilation.
   - `--no-aio`: Compile the source files of an implementation separately instead of as one translation unit.
 - Benchmarks:
-  - `--iterations <n>` or `-i <n>`: Sets the number of iterations for benchmarks (default 1); `test.py` always runs 30. A change needs `make clean` as well.
+  - `--iterations <n>` or `-i <n>`: Sets the number of iterations for benchmarks (default 1); `test.py` always runs 30.
   - `--nostack`, `--nospeed`, `--nohashing`, `--nosize`: each skips one of the four measurements of `benchmarks.py`.
 - Selection:
   - A list of schemes includes only these, e.g., `python3 test.py ml-kem-768 slh-dsa-shake-128f`.
