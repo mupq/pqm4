@@ -10,6 +10,7 @@
 #include "stack.h"
 
 #include "smallntt.h"
+#include "crypto_declassify.h"
 
 /*************************************************
 * Name:        crypto_sign_keypair
@@ -42,12 +43,19 @@ int crypto_sign_keypair(uint8_t *pk, uint8_t *sk) {
 
   /* Get randomness for rho, rhoprime and key */
   randombytes(seedbuf, SEEDBYTES);
+  crypto_public_output(pk, CRYPTO_PUBLICKEYBYTES);
+  crypto_secret_output(sk, CRYPTO_SECRETKEYBYTES);
+  crypto_abs_classify(seedbuf, SEEDBYTES);
   seedbuf[SEEDBYTES + 0] = K;
   seedbuf[SEEDBYTES + 1] = L;
   shake256_inc_init(s256);
   shake256_inc_absorb(s256, seedbuf, SEEDBYTES + 2);
   shake256_inc_finalize(s256);
   shake256_inc_squeeze(seedbuf, 2*SEEDBYTES + CRHBYTES, s256);
+  /* rho is public: it is part of the public key. */
+  crypto_declassify(seedbuf, SEEDBYTES);
+  /* key, and below each row of s1, s2 and t0, are the secret key. */
+  crypto_classify(seedbuf + SEEDBYTES + CRHBYTES, SEEDBYTES);
 
   rho = seedbuf;
   rhoprime = rho + SEEDBYTES;
@@ -64,7 +72,10 @@ int crypto_sign_keypair(uint8_t *pk, uint8_t *sk) {
     poly_uniform_eta(tC, rhoprime, 0);
     if (i == 0)
     {
+      crypto_classify(tC, sizeof(poly));
       pack_sk_s1(sk, tC, 0);
+      /* Packed; in further computation it is an intermediate secret again. */
+      crypto_abs_classify(tC, sizeof(poly));
     }
     poly_ntt(tC);
     /* expand part of the matrix */
@@ -77,7 +88,10 @@ int crypto_sign_keypair(uint8_t *pk, uint8_t *sk) {
       poly_uniform_eta(tC, rhoprime, j);
       if (i == 0)
       {
+        crypto_classify(tC, sizeof(poly));
         pack_sk_s1(sk, tC, j);
+        /* Packed; in further computation it is an intermediate secret again. */
+        crypto_abs_classify(tC, sizeof(poly));
       }
       poly_ntt(tC);
       poly_uniform(&tB, rho, (i << 8) + j);
@@ -90,13 +104,19 @@ int crypto_sign_keypair(uint8_t *pk, uint8_t *sk) {
     /* Add error vector s2 */
     /* Sample short vector s2 */
     poly_uniform_eta(&tB, rhoprime, L + i);
+    crypto_classify(&tB, sizeof(poly));
     pack_sk_s2(sk, &tB, i);
+    /* Packed; in further computation it is an intermediate secret again. */
+    crypto_abs_classify(&tB, sizeof(poly));
     poly_add(&tA, &tA, &tB);
 
     /* Compute t{0,1} */
     poly_caddq(&tA);
     poly_power2round(tC, &tB, &tA);
+    crypto_classify(&tB, sizeof(poly));
     pack_sk_t0(sk, &tB, i);
+    /* t1 is public: it is part of the public key. */
+    crypto_declassify(tC, sizeof(poly));
     pack_pk_t1(pk, tC, i);
 
   }
@@ -137,10 +157,13 @@ int crypto_sign_signature_ctx(uint8_t *sig,
   uint16_t nonce = 0;
   uint8_t wcomp[K][768];
   uint8_t ccomp[68];
+  /* One packed row of w1, then the challenge; POLYW1_PACKEDBYTES >= CTILDEBYTES. */
+  uint8_t w1c[POLYW1_PACKEDBYTES];
 
   union {
     shake128incctx s128;
     shake256incctx s256;
+    uint8_t hints[OMEGA + K];
   } state;
 
   union {
@@ -167,6 +190,12 @@ int crypto_sign_signature_ctx(uint8_t *sig,
     return -1;
   }
 
+  crypto_public_output(sig, CRYPTO_BYTES);
+  /* Secret parts of sk: key, s1 and s2. rho and tr are public.
+   * Signing treats t0 as public even though it is stored in sk (FIPS 204, Section 6.1). */
+  crypto_classify(key, SEEDBYTES);
+  crypto_classify(sk + 2*SEEDBYTES + TRBYTES, (L + K)*POLYETA_PACKEDBYTES);
+
   /* Compute mu = CRH(tr, 0, ctxlen, ctx, msg) */
   mu[0] = 0;
   mu[1] = (uint8_t)ctxlen;
@@ -179,6 +208,7 @@ int crypto_sign_signature_ctx(uint8_t *sig,
   shake256_inc_squeeze(mu, CRHBYTES, &state.s256);
 
   randombytes(rnd, RNDBYTES);
+  crypto_abs_classify(rnd, RNDBYTES);
 
   shake256_inc_init(&state.s256);
   shake256_inc_absorb(&state.s256, key, SEEDBYTES);
@@ -207,6 +237,8 @@ rej:
         }
       }
       nonce++;
+      shake256_inc_init(&state.s256);
+      shake256_inc_absorb(&state.s256, mu, CRHBYTES);
       for (size_t k_idx = 0; k_idx < K; k_idx++) {
         polyw_unpack(tmp0, wcomp[k_idx]);
         poly_invntt_tomont(tmp0);
@@ -214,16 +246,17 @@ rej:
 
         polyw_pack(wcomp[k_idx], tmp0);
         poly_highbits(tmp0, tmp0);
-        polyw1_pack(&sig[k_idx*POLYW1_PACKEDBYTES], tmp0);
+        /* w1 is secret until z is accepted: it is packed one row at a time
+         * into a local buffer and absorbed, never into sig. */
+        polyw1_pack(w1c, tmp0);
+        shake256_inc_absorb(&state.s256, w1c, POLYW1_PACKEDBYTES);
       }
 
-  shake256_inc_init(&state.s256);
-  shake256_inc_absorb(&state.s256, mu, CRHBYTES);
-  shake256_inc_absorb(&state.s256, sig, K*POLYW1_PACKEDBYTES);
   shake256_inc_finalize(&state.s256);
-  shake256_inc_squeeze(sig, CTILDEBYTES, &state.s256);
+  /* Keep the commitment hash secret until the signature is accepted. */
+  shake256_inc_squeeze(w1c, CTILDEBYTES, &state.s256);
   /* the hash state and ccomp are unused here */
-  poly_challenge_extbuf(tmp0, sig, &state.s256, ccomp);
+  poly_challenge_extbuf(tmp0, w1c, &state.s256, ccomp);
 
   poly_challenge_compress(ccomp, tmp0);
   
@@ -244,6 +277,10 @@ rej:
       if(poly_chknorm(tmp0, GAMMA1 - BETA))
         goto rej;
 
+      /* Dilithium Appendix B considers z after the full vector passes.
+       * Here we assume that revealing the passing prefix of z together
+       * with the position of a later failure discloses no key information. */
+      crypto_declassify(tmp0, sizeof(poly));
       polyz_pack(sig + CTILDEBYTES + l_idx*POLYZ_PACKEDBYTES, tmp0);
   }
 
@@ -272,6 +309,7 @@ rej:
 
   /* Write signature */
   unsigned int hints_written = 0;
+  uint8_t *h_sig = sig + CTILDEBYTES + L*POLYZ_PACKEDBYTES;
   const uint8_t *t0 = sk + SEEDBYTES + TRBYTES + SEEDBYTES + L*POLYETA_PACKEDBYTES + K*POLYETA_PACKEDBYTES;
 
   /* c*t0 and the hints are computed only for attempts that passed all checks above. Row 0 uses the schoolbook
@@ -298,11 +336,27 @@ rej:
       goto rej;
     }
 
-    if (poly_make_hint_pack_stack(sig, k_idx, &hints_written, tmp0, wcomp[k_idx]) < 0) {
+    /* Reuse the idle SHAKE state so a row that exceeds OMEGA stays local. */
+    unsigned int first = hints_written;
+    if (poly_make_hint_pack_stack(state.hints, k_idx, &hints_written, tmp0, wcomp[k_idx]) < 0) {
       goto rej;
     }
+    /* This row passed the norm checks and the hint count so far fits.
+     * We assume this prefix of h can be released even if a later row
+     * fails a norm check or pushes the count above OMEGA. */
+    crypto_declassify(state.hints + first, hints_written - first);
+    crypto_declassify(state.hints + OMEGA + k_idx, 1);
+    for (unsigned int j = first; j < hints_written; ++j) {
+      h_sig[j] = state.hints[j];
+    }
+    h_sig[OMEGA + k_idx] = state.hints[OMEGA + k_idx];
   }
   pack_sig_h_zero(sig, &hints_written);
+  /* The commitment hash is part of the accepted signature (FIPS 204, Algorithm 7, line 33). */
+  crypto_declassify(w1c, CTILDEBYTES);
+  for (size_t i = 0; i < CTILDEBYTES; i++) {
+    sig[i] = w1c[i];
+  }
   *siglen = CRYPTO_BYTES;
   return 0;
 }

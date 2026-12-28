@@ -420,12 +420,11 @@ void poly_pointwise_montgomery_polyw(poly *c, const uint8_t buf[3*256]){
   }
 }
 
-/* Computes the hints of row k from c*t0 and the packed w - c*s2 and writes their indices directly into the signature.
+/* Pack row k into the local hint buffer, including its cumulative count.
  * hints_written is the running total over the rows. Returns -1 if the total would exceed OMEGA. */
-int poly_make_hint_pack_stack(uint8_t *sig, unsigned int k,
+int poly_make_hint_pack_stack(uint8_t *h_sig, unsigned int k,
                               unsigned int *hints_written,
                               const poly *ct0, const uint8_t w[768]){
-  uint8_t *h_sig = sig + CTILDEBYTES + L*POLYZ_PACKEDBYTES;
   for(size_t i=0;i<N;i++){
     int32_t coeff =  w[i*3 + 0];
     coeff |= (int32_t)w[i*3 + 1] << 8;

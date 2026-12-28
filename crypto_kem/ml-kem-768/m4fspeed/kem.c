@@ -1,3 +1,4 @@
+#include "crypto_declassify.h"
 #include "api.h"
 #include "indcpa.h"
 #include "params.h"
@@ -52,6 +53,11 @@ static int crypto_kem_keypair_derand(uint8_t *pk,
 int crypto_kem_keypair(unsigned char *pk, unsigned char *sk) {
     uint8_t coins[2 * KYBER_SYMBYTES];
     randombytes(coins, 2 * KYBER_SYMBYTES);
+    crypto_public_output(pk, KYBER_PUBLICKEYBYTES);
+    crypto_secret_output(sk, KYBER_SECRETKEYBYTES);
+    /* d is the seed of the key pair; z is part of the secret key. */
+    crypto_abs_classify(coins, KYBER_SYMBYTES);
+    crypto_classify(coins + KYBER_SYMBYTES, KYBER_SYMBYTES);
     crypto_kem_keypair_derand(pk, sk, coins);
     return 0;
 }
@@ -140,6 +146,7 @@ int crypto_kem_dec(unsigned char *ss, const unsigned char *ct, const unsigned ch
     uint8_t kr[2 * KYBER_SYMBYTES];
     const uint8_t *pk = sk + KYBER_INDCPA_SECRETKEYBYTES;
 
+    crypto_secret_output(ss, KYBER_SSBYTES);
     indcpa_dec(buf, ct, sk);
 
     /* Multitarget countermeasure for coins + contributory KEM */

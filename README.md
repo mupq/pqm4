@@ -189,6 +189,11 @@ The build system compiles six binaries for each implementation:
   The emulator should exit automatically when the test / benchmark completes. If
   you run into an error, you can exit QEMU pressing CTRL+A and then X.
 
+### Tracing output buffers in QEMU
+- Use `writes.py` to inspect repeated writes and temporary values, and `labels.py` to
+  flag writes that violate an output buffer's secrecy policy. See the
+  [tracer guide](tracers/README.md) for setup, example commands and expected output.
+
 ## Benchmarks
 - Results:
   - [results/](results/): reproduced results, one folder per type (`speed`, `stack`,

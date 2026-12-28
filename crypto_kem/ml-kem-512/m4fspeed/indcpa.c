@@ -1,3 +1,4 @@
+#include "crypto_declassify.h"
 #include "indcpa.h"
 #include "ntt.h"
 #include "poly.h"
@@ -37,6 +38,8 @@ void indcpa_keypair_derand(unsigned char *pk,
     memcpy(buf, coins, KYBER_SYMBYTES);
     buf[KYBER_SYMBYTES] = KYBER_K;
     hash_g(buf, buf, KYBER_SYMBYTES + 1);
+    /* The matrix seed is public: it is part of the public key. */
+    crypto_declassify(publicseed, KYBER_SYMBYTES);
 
     for (i = 0; i < KYBER_K; i++)
         poly_getnoise_eta1(skpv.vec + i, noiseseed, nonce++);
@@ -50,6 +53,8 @@ void indcpa_keypair_derand(unsigned char *pk,
     poly_addnoise_eta1(&pkp, noiseseed, nonce++);
     poly_ntt(&pkp);
 
+    /* A row of t = As + e is public: it is part of the public key. */
+    crypto_declassify(&pkp, sizeof(poly));
     poly_tobytes(pk, &pkp);
     for (i = 1; i < KYBER_K; i++) {
         matacc_opt32(&pkp, &skpv, &skpv_prime, i, publicseed, 0);
@@ -58,9 +63,13 @@ void indcpa_keypair_derand(unsigned char *pk,
         poly_addnoise_eta1(&pkp, noiseseed, nonce++);
         poly_ntt(&pkp);
 
+        /* A row of t = As + e is public: it is part of the public key. */
+        crypto_declassify(&pkp, sizeof(poly));
         poly_tobytes(pk+i*KYBER_POLYBYTES, &pkp);
     }
 
+    /* s is the secret key. */
+    crypto_classify(&skpv, sizeof(skpv));
     polyvec_tobytes(sk, &skpv);
     memcpy(pk + KYBER_POLYVECBYTES, publicseed, KYBER_SYMBYTES); // Pack the public seed in the public key
 }

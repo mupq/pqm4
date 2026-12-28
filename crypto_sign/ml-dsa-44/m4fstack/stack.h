@@ -38,7 +38,7 @@ void poly_challenge_extbuf(poly *c, const uint8_t seed[CTILDEBYTES], shake256inc
 #define asm_rej_mulacc24 DILITHIUM_NAMESPACE(asm_rej_mulacc24)
 unsigned int asm_rej_mulacc24(uint8_t w[3*N], const int32_t b[N], unsigned int ctr, const uint8_t *buf, unsigned int buflen);
 
-int poly_make_hint_pack_stack(uint8_t *sig, unsigned int k, unsigned int *hints_written, const poly *ct0, const uint8_t w[768]);
+int poly_make_hint_pack_stack(uint8_t *h_sig, unsigned int k, unsigned int *hints_written, const poly *ct0, const uint8_t w[768]);
 int unpack_sig_h_indices(uint8_t h_i[OMEGA], unsigned int * number_of_hints, unsigned int idx, const unsigned char sig[CRYPTO_BYTES]);
 void poly_use_hint_stack(poly *b, const poly *a, uint8_t h_i[OMEGA], unsigned int number_of_hints);
 
