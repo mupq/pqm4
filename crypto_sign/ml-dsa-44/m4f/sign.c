@@ -121,7 +121,8 @@ int crypto_sign_signature_ctx(uint8_t *sig,
   }
 
   crypto_public_output(sig, CRYPTO_BYTES);
-  /* Secret parts of sk: key, s1 and s2. rho and tr are public. */
+  /* Secret parts of sk: key, s1 and s2. rho and tr are public.
+   * Signing treats t0 as public even though it is stored in sk (FIPS 204, Section 6.1). */
   crypto_classify(sk + SEEDBYTES, SEEDBYTES);
   crypto_classify(sk + 2*SEEDBYTES + TRBYTES, (L + K)*POLYETA_PACKEDBYTES);
 
@@ -179,10 +180,8 @@ rej:
     shake256_inc_absorb(&state, w1c, POLYW1_PACKEDBYTES);
   }
   shake256_inc_finalize(&state);
-  /* The challenge stays in the local buffer until the signature is accepted. */
+  /* Keep the commitment hash secret until the signature is accepted. */
   shake256_inc_squeeze(w1c, CTILDEBYTES, &state);
-  /* The challenge is a hash output, also for an attempt that is rejected. */
-  crypto_declassify(w1c, CTILDEBYTES);
   poly_challenge(&cp, w1c);
 
   poly_small_ntt_precomp(&cp_small, &cp_small_prime, &cp);
@@ -234,11 +233,11 @@ rej:
     pack_sig_h(sig, tmp, i, &hints_written);
   }
   pack_sig_h_zero(sig, &hints_written);
+  /* The commitment hash is part of the accepted signature (FIPS 204, Algorithm 7, line 33). */
+  crypto_declassify(w1c, CTILDEBYTES);
   for (unsigned int i = 0; i < CTILDEBYTES; ++i) {
     sig[i] = w1c[i];
   }
-  /* The accepted signature is public. */
-  crypto_declassify(sig, CRYPTO_BYTES);
   *siglen = CRYPTO_BYTES;
   return 0;
 }
