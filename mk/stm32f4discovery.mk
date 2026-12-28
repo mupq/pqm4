@@ -15,7 +15,9 @@ EXCLUDED_SCHEMES = \
 	mupq/crypto_sign/meds55604% \
 	mupq/crypto_sign/meds167717% \
 	mupq/crypto_sign/meds134180% \
-	crypto_sign/ov-Ip%
+	crypto_sign/ov-Ip% \
+	crypto_sign/qruov3% \
+	crypto_sign/qruov5%
 
 include mk/opencm3.mk
 
