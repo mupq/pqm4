@@ -2,7 +2,8 @@
 import argparse
 
 from mupq import mupq
-from mupq import platforms
+
+DEFAULT_UART = "/dev/ttyUSB0"
 
 
 def parse_arguments():
@@ -27,7 +28,7 @@ def parse_arguments():
     parser.add_argument(
         "--no-aio", help="Disable all-in-one compilation", default=False, action="store_true"
     )
-    parser.add_argument("-u", "--uart", default="/dev/ttyUSB0", help="Path to UART output")
+    parser.add_argument("-u", "--uart", default=DEFAULT_UART, help="Path to UART output")
     parser.add_argument(
         "--itm", help="Read the output over ITM/SWO with OpenOCD (stm32f4discovery)", default=False, action="store_true"
     )
@@ -35,30 +36,13 @@ def parse_arguments():
     return parser.parse_known_args()
 
 
-def get_platform(args):
-    platform = None
-    bin_type = 'bin'
-    if args.itm and args.platform != 'stm32f4discovery':
-        raise NotImplementedError("--itm is supported on the stm32f4discovery only")
-    if args.itm:
-        platform = platforms.OpenOCDITM("board/stm32f4discovery.cfg", "stm32f4x.tpiu")
-    elif args.platform in ['stm32f4discovery', 'nucleo-l476rg']:
-        platform = platforms.StLink(args.uart)
-    elif args.platform == "nucleo-l4r5zi":
-        bin_type = 'hex'
-        platform = platforms.OpenOCD("st_nucleo_l4r5.cfg", args.uart)
-    elif args.platform in ["cw308t-stm32f3", "cw308t-stm32f415"]:
-        bin_type = 'hex'
-        platform = platforms.ChipWhisperer()
-    elif args.platform == 'mps2-an386':
-        bin_type = 'bin'
-        platform = platforms.Qemu('qemu-system-arm', 'mps2-an386')
-    else:
-        raise NotImplementedError("Unsupported Platform")
-    settings = M4Settings(args.platform, args.opt, args.lto, not args.no_aio, args.iterations, bin_type)
-    # Retained make variables keep their last value unless given, so always pass it
-    settings.makeflags += [f"SERIAL_ITM={'1' if args.itm else ''}"]
-    return platform, settings
+def get_settings(args):
+    """Get build settings without opening a connection to the board."""
+    bin_type = 'hex' if args.platform in ('nucleo-l4r5zi', 'cw308t-stm32f3', 'cw308t-stm32f415') else 'bin'
+    return M4Settings(
+        args.platform, args.opt, args.lto, not args.no_aio, args.iterations,
+        bin_type, uart=args.uart, itm=args.itm,
+    )
 
 
 class M4Settings(mupq.PlatformSettings):
@@ -81,9 +65,17 @@ class M4Settings(mupq.PlatformSettings):
         'nucleo-l4r5zi': 640*1024
     }
 
-    def __init__(self, platform, opt="speed", lto=False, aio=False, iterations=1, binary_type='bin'):
+    def __init__(self, platform, opt="speed", lto=False, aio=False, iterations=1,
+                 binary_type='bin', *, uart=DEFAULT_UART, itm=False):
         """Initialize with a specific platform"""
         import skiplist
+        if itm and platform != 'stm32f4discovery':
+            raise NotImplementedError("--itm is supported on the stm32f4discovery only")
+        if platform not in self.platform_memory:
+            raise NotImplementedError("Unsupported Platform")
+        self.platform = platform
+        self.uart = uart
+        self.itm = itm
         self.skip_list = []
         for impl in skiplist.skip_list:
             if impl['estmemory'] > self.platform_memory[platform]:
@@ -108,3 +100,21 @@ class M4Settings(mupq.PlatformSettings):
             self.makeflags += ["AIO=1"]
         else:
             self.makeflags += ["AIO="]
+        # Clear the retained make variable when switching back to UART.
+        self.makeflags += [f"SERIAL_ITM={'1' if self.itm else ''}"]
+
+    def open_platform(self):
+        """Create the board or emulator interface only when running binaries."""
+        from mupq import platforms
+
+        if self.itm:
+            return platforms.OpenOCDITM("board/stm32f4discovery.cfg", "stm32f4x.tpiu")
+        if self.platform in ('stm32f4discovery', 'nucleo-l476rg'):
+            return platforms.StLink(self.uart)
+        if self.platform == 'nucleo-l4r5zi':
+            return platforms.OpenOCD("st_nucleo_l4r5.cfg", self.uart)
+        if self.platform in ('cw308t-stm32f3', 'cw308t-stm32f415'):
+            return platforms.ChipWhisperer()
+        if self.platform == 'mps2-an386':
+            return platforms.Qemu('qemu-system-arm', self.platform)
+        raise NotImplementedError("Unsupported Platform")
