@@ -198,7 +198,9 @@ rej:
 
 
   /* Write signature */
-  /* z passed its norm check: it is independent of the key. */
+  /* All of z passed the norm check. With an independent challenge, the
+   * passing values are uniform (Dilithium, Appendix B). We assume z can
+   * be released here even if a later check rejects this attempt. */
   crypto_declassify(&z, sizeof(z));
   pack_sig_z(sig, &z);
   unsigned int hint_n = 0;
@@ -227,8 +229,9 @@ rej:
     if (hint_n > OMEGA) {
       goto rej;
     }
-    /* With z accepted, w - cs2 + ct0 is a function of the signature and the
-     * public key, and so is the hint computed from it. */
+    /* This row passed the norm checks and the hint count so far fits.
+     * We assume this prefix of h can be released even if a later row
+     * fails a norm check or pushes the count above OMEGA. */
     crypto_declassify(tmp, sizeof(poly));
     pack_sig_h(sig, tmp, i, &hints_written);
   }

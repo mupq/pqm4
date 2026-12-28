@@ -275,7 +275,9 @@ rej:
       if(poly_chknorm(tmp0, GAMMA1 - BETA))
         goto rej;
 
-      /* A row of z that passed its norm check is independent of the key. */
+      /* Dilithium Appendix B considers z after the full vector passes.
+       * Here we assume that revealing the passing prefix of z together
+       * with the position of a later failure discloses no key information. */
       crypto_declassify(tmp0, sizeof(poly));
       polyz_pack(sig + CTILDEBYTES + l_idx*POLYZ_PACKEDBYTES, tmp0);
   }
@@ -320,8 +322,9 @@ rej:
     if (hint_n > OMEGA) {
       goto rej;
     }
-    /* With z accepted, w - cs2 + ct0 is a function of the signature and the
-     * public key, and so is the hint computed from it. */
+    /* This row passed the norm checks and the hint count so far fits.
+     * We assume this prefix of h can be released even if a later row
+     * fails a norm check or pushes the count above OMEGA. */
     crypto_declassify(tmp0, sizeof(poly));
     pack_sig_h(sig, tmp0, k_idx, &hints_written);
   }
