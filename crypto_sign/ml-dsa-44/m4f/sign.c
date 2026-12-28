@@ -145,7 +145,7 @@ int crypto_sign_signature_ctx(uint8_t *sig,
   shake256_inc_squeeze(mu, CRHBYTES, &state);
 
   randombytes(rnd, RNDBYTES);
-  crypto_classify(rnd, RNDBYTES);
+  crypto_abs_classify(rnd, RNDBYTES);
   shake256(rhoprime, CRHBYTES, key, SEEDBYTES + RNDBYTES + CRHBYTES);
 
   /* Expand matrix and transform vectors */

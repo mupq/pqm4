@@ -206,7 +206,7 @@ int crypto_sign_signature_ctx(uint8_t *sig,
   shake256_inc_squeeze(mu, CRHBYTES, &state.s256);
 
   randombytes(rnd, RNDBYTES);
-  crypto_classify(rnd, RNDBYTES);
+  crypto_abs_classify(rnd, RNDBYTES);
 
   shake256_inc_init(&state.s256);
   shake256_inc_absorb(&state.s256, key, SEEDBYTES);
