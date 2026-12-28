@@ -1,176 +1,115 @@
 # Tracers for output buffers
 
-Two tools that watch what an implementation stores into its output buffers (a signature, a
-ciphertext, a key) while it runs under QEMU on the `mps2-an386` platform. Both only report:
-they fail no build and no test.
+- Run these scripts from the pqm4 root. Each starts QEMU for the Cortex-M4 `mps2-an386`.
+- Read the report. A warning alone does not change the exit status.
 
-| Tool | Question it answers | Needs in the source |
-|---|---|---|
-| `writes.py` | Is a byte of an output written more than once, and does it ever hold a value other than its final one? | nothing |
-| `labels.py` | Is data derived from a secret stored into an output before the code declares it public? | secrecy labels |
+| Script                    | What it reports                                          |
+|---------------------------|----------------------------------------------------------|
+| [writes.py](writes.py)    | Repeated writes and temporary values in a watched buffer |
+| [labels.py](labels.py)    | Stores that violate a declared output's secrecy policy   |
+| [sweep.py](sweep.py)      | Write traces across signature implementations            |
 
-`sweep.py` runs `writes.py` over the signing function of many signature implementations.
+- [Setup](#setup) — host tools, Python environment and test binary.
+- [Tracer user guide](docs/guide.md) — sampler commands, expected output and troubleshooting.
+- [Classification reference](docs/classification.md) — secrecy levels and output rules.
+- [Adding an instruction set](#adding-an-instruction-set) — the `--isa` interface.
 
-## Requirements
+## Setup
 
-- `qemu-system-arm` and the Arm GNU toolchain, as for the `mps2-an386` platform.
-- For `labels.py` also the capstone Python package (`pip install capstone`), which
-  `isa/armv7m.py` uses to disassemble.
+### Check the host tools
 
-Both tools talk to QEMU's gdb stub over a socket and need no gdb.
+- Run the examples in Bash from the pqm4 root, in one shell. Use a fresh checkout if
+  your current build targets a different platform. Run one build at a time.
+- Install Git, GNU Make, Python 3 with `venv` and pip, the Arm GNU bare-metal toolchain
+  with Newlib and binutils, and QEMU's Arm system emulator with the `mps2-an386` machine.
+- The scripts start QEMU and connect to its GDB stub on localhost. No board or GDB client
+  is required. All three tools default to `--isa armv7m`.
+- The sample output uses pqm4 `9640f5b`, GNU Make 3.81, Arm GNU Toolchain 15.3.Rel1,
+  QEMU 11.1.0 and Python 3.14.7.
 
-## The write tracer
-
-`writes.py` attaches to QEMU's gdb stub, sets a write watchpoint on each output buffer for
-the duration of one call, and records every store.
-
-```sh
-make PLATFORM=mps2-an386 elf/crypto_sign_ml-dsa-44_m4fstack_test.elf
-python3 tracers/writes.py elf/crypto_sign_ml-dsa-44_m4fstack_test.elf crypto_sign_ctx sig=r0:2420
+```bash
+git submodule update --init --recursive
+make --version | head -1
+arm-none-eabi-gcc --version | head -1
+command -v arm-none-eabi-addr2line
+qemu-system-arm --version | head -1
+qemu-system-arm -machine help | grep mps2-an386
+python3 --version
 ```
 
-- The arguments after the binary are the function to trace and one `name=register:length`
-  per output buffer; the register is the argument register that holds the buffer's address.
-- A length of `@r1-32` is read from a first run: the 32-bit value the function leaves at the
-  pointer in `r1`, minus 32. It gives a signature's length in the `test` binary, which signs
-  a 32-byte message.
-- `--calls N` traces the first N calls of the function.
+### Install Capstone for the label tracker (optional for write traces)
 
-For each buffer it prints how many bytes were never written, written once, and written more
-than once, and warns about
+- Only `labels.py` needs the Capstone Python package. The examples use version 5.0.7.
 
-- bytes written more than once, split into those that only ever held bits of their final
-  value (a byte built by two stores) and those that held another value;
-- stores of a value that is not a bitwise subset of the final byte.
-
-The `RESULT` line carries the same numbers, tab-separated. The self-check compares the
-tracer's copy of the buffer with its content at the function's return.
-
-For compiled C, the number of stores per byte is the compiler's choice, so a byte written
-twice is a prompt to read the code, not a defect by itself.
-
-```sh
-python3 tracers/sweep.py crypto_sign/ml-dsa-44 mupq/crypto_sign/hawk512
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python3 -m pip install capstone==5.0.7
+python3 -c 'import capstone; print(capstone.__version__)'
 ```
 
-`sweep.py` builds the `test` binary of every implementation of the given signature schemes
-and traces the first signing call. It appends one line per implementation to
-`tracers/out/sweep.tsv` and keeps each trace in `tracers/out/logs/`. Without arguments it
-takes one parameter set per signature family.
+### Build the ML-DSA-44 test binary
 
-## The label tracker
+- Keep the ELF symbols. The build's `Using a non-random randombytes` warning is expected
+  for this deterministic test binary. Use test inputs only.
 
-### Labels
-
-`common/crypto_declassify.h` defines five labels, each taking a pointer and a length:
-
-| Label | Meaning |
-|---|---|
-| `crypto_abs_classify` | the memory holds an intermediate secret from here on (a seed, a nonce, a noise value); no output may receive it |
-| `crypto_classify` | the memory holds secret data from here on, which a secret output may receive; on an intermediate secret, the call site says why the value is part of a secret output |
-| `crypto_declassify` | the memory's content is public from here on; the call site says why |
-| `crypto_public_output` | an output that is public (a public key, a signature, a ciphertext); it must only ever receive public data |
-| `crypto_secret_output` | an output that is secret (a secret key, a shared secret); it may receive classified data, never an intermediate secret |
-
-A level changes only through a label. Computation never lowers one: a result takes the
-strictest level of its inputs.
-
-| From | To | Label | Direction | Condition |
-|---|---|---|---|---|
-| public | classified | `crypto_classify` | raise | none |
-| public | intermediate secret | `crypto_abs_classify` | raise | none |
-| classified | intermediate secret | `crypto_abs_classify` | raise | none |
-| intermediate secret | classified | `crypto_classify` | **lower** | the call site states why the value is part of a secret output |
-| classified | public | `crypto_declassify` | **lower** | the call site states why the value is public |
-| intermediate secret | public | `crypto_declassify` | **lower** | the call site states why the value is public |
-
-The tracker checks two rules at every store of the traced call:
-
-| Stored value | into a public output | into a secret output | elsewhere |
-|---|---|---|---|
-| public | allowed | allowed | allowed |
-| classified | reported | allowed | allowed |
-| intermediate secret | reported | reported | allowed |
-
-A value that is packed into a secret output and used afterwards is bracketed:
-`crypto_classify` before the packing, `crypto_abs_classify` after it.
-
-The labels compile to nothing. With `PQM4_TRACE_LABELS` defined, each is a call to an empty
-function in `common/crypto_declassify.c`, which the tracker watches.
-
-### Running it
-
-```sh
-python3 tracers/labels.py crypto_sign/ml-dsa-44/m4fstack
+```bash
+elf=elf/crypto_sign_ml-dsa-44_m4fstack_test.elf
+make PLATFORM=mps2-an386 "$elf"
 ```
 
-`labels.py` builds the implementation's `test` binary with `PQM4_TRACE_LABELS`, keeps it in
-`tracers/out/`, and rebuilds the normal binary. It then runs the kept binary under QEMU and
-single-steps one call of the function that makes the first label call. `--function` names
-another function and `--calls N` traces its first N calls.
+- Continue in the same shell with the [sampler examples](docs/guide.md#running).
 
-Stepping runs at about ten thousand instructions per second, so one signing call takes
-minutes. A binary needs one run.
+## Adding an instruction set
 
-The report lists each label call site with the number of bytes it named and how many of
-them carried a label at that moment, and then every instruction that stored classified
-data into a public output or an intermediate secret into a secret output, with the
-function, the source line and the range of offsets.
+- **Optional.** For the supplied Cortex-M4 target, skip to [Running](docs/guide.md#running).
+- All three tools accept `--isa NAME`. The [loader](isa/__init__.py)
+  imports `tracers/isa/NAME.py` and reads its `ISA` object. There is no registration list.
 
-After every load and store, the tracker compares the address it computed with the effect
-of the instruction; the report counts these address checks and their failures, and names
-every instruction with a memory operand that it does not model.
+| File under `tracers/` | Responsibility                                               |
+|-----------------------|--------------------------------------------------------------|
+| `writes.py`           | Watch buffers, count byte stores and compare final contents. |
+| `labels.py`           | Apply label effects, check output rules and report stores.   |
+| `sweep.py`            | Build implementations and run `writes.py` on each one.       |
+| `gdbstub.py`          | Read ELF symbols, start QEMU and speak the GDB protocol.     |
+| `isa/__init__.py`     | Define the interface and load the selected module.           |
+| `isa/armv7m.py`       | Implement the interface for the Cortex-M4 on `mps2-an386`.   |
 
-`--no-declassify` is a control run: `crypto_declassify` is ignored, so the report shows
-everything derived from classified data that reaches an output. A `crypto_declassify` whose
-removal changes nothing in that run is not exercised by the tracker.
+1. Use [armv7m.py](isa/armv7m.py) as an example. In the new module, export
+   an instance named `ISA`. Set `name`, the pqm4 `platform`, the `emulator` command list
+   and the toolchain's `addr2line`. The GDB stub helper appends `-kernel`, `-S` and `-gdb`.
+2. Set `breakpoint_kind`, pointer size `word`, instruction fetch size `code_bytes` and
+   label slot count `slots`. The shared ELF reader currently accepts little-endian ELF32.
+3. Implement `code_address`, `regs`, `pc`, `return_address`, `arg` and `reg` for the target's
+   symbol addresses, register layout and calling convention.
+4. For write traces, implement `store_at(code, r)`. Use the registers before execution
+   to return the destination address and length in bytes. Return `None` for unknown stores.
+5. For label traces, implement `decode(pc, code)` and `effects(insn, r)`. The decoded
+   instruction carries `.text` and `.unmodeled`. Return the operations below and any tags
+   to count. Document how the target handles address registers, flags and conditional execution.
 
-`--no-lower` is the control run for intermediate secrets: `crypto_classify` does not lower
-an intermediate secret, so the report shows everything derived from one that reaches a
-secret output.
+| Operation | Effect on the trace                                              |
+|-----------|------------------------------------------------------------------|
+| `set`     | Assign the strictest input label to each destination slot.       |
+| `or`      | Combine each destination's old label with the input labels.      |
+| `store`   | Write the strictest source label to each destination byte.       |
+| `check`   | Compare memory at the computed address with the expected result. |
 
-### How labels propagate
+- Test module loading from the repository root. Replace `armv7m` with your module name
+  to check the new target.
 
-The tracker keeps one label per register and per byte of memory: none, classified or
-intermediate secret. For each stepped instruction, every register it writes takes the
-strictest label of the registers and memory bytes it reads; a store gives the stored bytes
-the strictest label of the stored registers.
+```bash
+PYTHONPATH=tracers python3 -B -c 'import isa; target=isa.load("armv7m"); print(target.name, target.platform, target.emulator[0])'
+```
 
-- Address registers do not pass their label on, so a table lookup at a secret index yields
-  unlabeled data.
-- The flags are one register: an instruction in an IT block also reads them.
-- Branches are not followed: a value chosen by a branch on secret data carries no label.
-- Interrupts are not modeled.
-- The operands of each instruction come from the capstone disassembler.
-- Only the code the traced call executes is checked.
-- Only declared outputs are checked: memory that is not an output, such as the stack after
-  the call returns, is not.
+- Expected output for the supplied module
 
-## Structure, and adding an instruction set
+```text
+armv7m mps2-an386 qemu-system-arm
+```
 
-| File | What it holds |
-|---|---|
-| `labels.py` | the labels, the two rules and the report; no instruction set |
-| `writes.py` | the write counting and the report; no instruction set |
-| `sweep.py` | runs `writes.py` over the signature schemes |
-| `gdbstub.py` | the ELF symbols, the client of the gdb remote protocol, the start of the emulator |
-| `isa/__init__.py` | the interface an instruction set implements, and `load(name)` |
-| `isa/armv7m.py` | Armv7-M as QEMU's `mps2-an386` runs it |
-
-Each tool takes `--isa NAME` and loads `tracers/isa/NAME.py`; the default is `armv7m`.
-
-An instruction set module defines one object, `ISA`. `isa/__init__.py` lists every
-attribute and method; in short it provides:
-
-- the platform: the pqm4 `PLATFORM`, the emulator's command line, the toolchain's
-  `addr2line`;
-- the registers and the calling convention: the program counter, the return address and the
-  arguments at a function's entry;
-- for `writes.py`: `store_at`, the address and size of a store instruction;
-- for `labels.py`: `decode` and `effects`, which turn one instruction into a list of
-  effects on labels. There are four effects: `set` and `or` on label slots, `store` on
-  memory, and `check`, the module's own test of an address it computed.
-
-The lines under "How labels propagate" that speak of address registers, the flags and IT
-blocks are choices of `isa/armv7m.py`; another instruction set makes its own and states
-them in its module.
+- Build an ELF for the new platform. Run the [sampler and label examples](docs/guide.md#running)
+  with `--isa NAME` and the target's symbols and argument registers. Inspect the write
+  self-check, address checks and both label controls.
+- The sweep uses `r0` and `r1` for the signed message and its length. Adapt those register
+  names in [sweep.py](sweep.py) if the target uses another calling convention.
